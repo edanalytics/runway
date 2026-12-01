@@ -1,4 +1,4 @@
-import { Box, Progress } from '@chakra-ui/react';
+import { Box, Progress, usePrefersReducedMotion } from '@chakra-ui/react';
 import { ProgressStepStatus } from './JobProgressTracker';
 
 export const ProgressLine = ({
@@ -8,7 +8,9 @@ export const ProgressLine = ({
   prevStepStatus: ProgressStepStatus;
   nextStepStatus: ProgressStepStatus;
 }) => {
-  if (prevStepStatus === 'done' && nextStepStatus === 'in progress') {
+  const prefersReducedMotion = usePrefersReducedMotion({ ssr: false });
+  const isInProgress = prevStepStatus === 'done' && nextStepStatus === 'in progress';
+  if (isInProgress && !prefersReducedMotion) {
     return (
       <Box flexGrow={1}>
         <Progress colorScheme="progressGreen" bg="transparent" size="xs" isIndeterminate />
@@ -16,6 +18,7 @@ export const ProgressLine = ({
     );
   }
 
+  // Under reduced motion the in-progress line is a static bar, still distinct from done and not started.
   const isDone = nextStepStatus === 'done' || nextStepStatus === 'error';
   return (
     <Box
@@ -23,8 +26,8 @@ export const ProgressLine = ({
       flexGrow={1}
       height=".25rem"
       borderRadius="4px"
-      bg={isDone ? 'green.100' : 'blue.50'}
-      opacity={!isDone ? '40%' : undefined}
+      bg={isInProgress || isDone ? 'green.100' : 'blue.50'}
+      opacity={isInProgress ? '60%' : !isDone ? '40%' : undefined}
     ></Box>
   );
 };

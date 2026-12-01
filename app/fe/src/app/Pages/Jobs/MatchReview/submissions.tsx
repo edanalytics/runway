@@ -1,4 +1,12 @@
-import { Box, HStack, Progress, Spinner, useToast, VStack } from '@chakra-ui/react';
+import {
+  Box,
+  HStack,
+  Progress,
+  Spinner,
+  usePrefersReducedMotion,
+  useToast,
+  VStack,
+} from '@chakra-ui/react';
 import { ConfirmAction } from '@edanalytics/common-ui';
 import { getResourceSummaries, GetSendRunDto } from '@edanalytics/models';
 import { useEffect, useId, useState } from 'react';
@@ -233,6 +241,7 @@ const SubmissionCard = ({
   const { job, students, overLimit } = useReviewSession();
   const [open, setOpen] = useState(false);
   const studentsId = useId();
+  const prefersReducedMotion = usePrefersReducedMotion({ ssr: false });
   // The students this run decides the status of. Any it delivered that have
   // been sent again since belong to the later submission.
   const members = students.filter((student) => student.sendRunId === sendRun.id);
@@ -243,15 +252,19 @@ const SubmissionCard = ({
       : [];
   return (
     <Box width="100%" padding="300" borderRadius="6px" bg="blue.600">
-      {(outcome === 'queued' || outcome === 'running') && (
-        <Progress
-          marginTop="200"
-          size="xs"
-          colorScheme="progressGreen"
-          isIndeterminate
-          borderRadius="999px"
-        />
-      )}
+      {(outcome === 'queued' || outcome === 'running') &&
+        (prefersReducedMotion ? (
+          // A static bar in place of the animated sweep, as in ProgressLine
+          <Box marginTop="200" height=".25rem" borderRadius="999px" bg="green.100" opacity="60%" />
+        ) : (
+          <Progress
+            marginTop="200"
+            size="xs"
+            colorScheme="progressGreen"
+            isIndeterminate
+            borderRadius="999px"
+          />
+        ))}
       {resources.length > 0 && (
         <VStack alignItems="flex-start" gap="100" marginTop="200" fontSize="0.9rem">
           {resources.map(([resource, counts]) => (
