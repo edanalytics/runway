@@ -59,6 +59,12 @@ export const theme = extendTheme({
       700: '#0B236B',
     },
   },
+  shadows: {
+    ...base.shadows,
+    // Two-tone focus ring: dark inner, light outer, so it shows on dark pages and on light surfaces
+    // and never reads as one of the app's borders (e.g. the 4px blue.500 `blueOutline`).
+    outline: '0 0 0 2px var(--chakra-colors-blue-800), 0 0 0 4px var(--chakra-colors-green-100)',
+  },
   space: {
     100: '0.25rem',
     200: '0.5rem',
