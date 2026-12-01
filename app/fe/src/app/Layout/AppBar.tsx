@@ -1,5 +1,6 @@
 import {
   Box,
+  Button,
   HStack,
   Icon,
   Image,
@@ -36,13 +37,24 @@ export const AppBar = () => {
       </RouterLink>
       <HStack textColor="green.600">
         <Menu>
-          <MenuButton as={Box} role="button">
-            <HStack gap="200" padding="200">
-              <VStack alignItems="baseline" gap="0">
-                <Text textStyle="h6">welcome,</Text>
-                <Text textStyle="button">{me?.user?.displayName}</Text>
+          <MenuButton
+            as={Button}
+            variant="unstyled"
+            height="auto"
+            whiteSpace="normal"
+            userSelect="auto"
+            textAlign="left"
+          >
+            <HStack as="span" gap="200" padding="200">
+              <VStack as="span" alignItems="baseline" gap="0">
+                <Text as="span" textStyle="h6">
+                  welcome,
+                </Text>
+                <Text as="span" textStyle="button">
+                  {me?.user?.displayName}
+                </Text>
               </VStack>
-              <Icon as={RxCaretDown} />
+              <Icon as={RxCaretDown} aria-hidden="true" />
             </HStack>
           </MenuButton>
           <MenuList>
