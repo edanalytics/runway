@@ -17,7 +17,9 @@ interface LinkProps extends Omit<React.ComponentPropsWithoutRef<typeof ChakraLin
 }
 
 const BaseLinkComponent = React.forwardRef<HTMLAnchorElement, LinkProps>((props, ref) => {
-  const { text, color = 'green.100', icon: Icon, ...rest } = props;
+  // The router marks a link `aria-current="page"` whenever it's active, which fuzzy matching makes
+  // true on child routes too. These are action links (back, cancel), not navigation to the current page.
+  const { text, color = 'green.100', icon: Icon, 'aria-current': _ariaCurrent, ...rest } = props;
   return (
     <ChakraLink ref={ref} textColor={color} {...rest}>
       <HStack
