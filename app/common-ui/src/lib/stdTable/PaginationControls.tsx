@@ -1,6 +1,6 @@
 // PaginationControls.tsx
 import { IconButton, ButtonGroup, HStack, Icon, Select, Text, StackProps } from '@chakra-ui/react';
-import React from 'react';
+import React, { useId } from 'react';
 import { FiChevronLeft, FiChevronRight, FiChevronsLeft, FiChevronsRight } from 'react-icons/fi';
 
 interface PaginationControlsProps {
@@ -31,6 +31,7 @@ export const PaginationControls: React.FC<PaginationControlsProps & StackProps> 
   onPageSizeChange,
   ...props
 }) => {
+  const pageSizeId = useId();
   return (
     <HStack justify="center" p={4} {...props}>
       <ButtonGroup size="sm" variant="outline">
@@ -73,18 +74,24 @@ export const PaginationControls: React.FC<PaginationControlsProps & StackProps> 
         />
       </ButtonGroup>
       {pageSizes.length > 1 && (
-        <Select
-          size="sm"
-          w="auto"
-          value={String(pageSize)}
-          onChange={(e) => onPageSizeChange(Number(e.target.value))}
-        >
-          {pageSizes.map((size) => (
-            <option key={size} value={size}>
-              Show {size}
-            </option>
-          ))}
-        </Select>
+        <>
+          <Text as="label" htmlFor={pageSizeId}>
+            rows per page
+          </Text>
+          <Select
+            id={pageSizeId}
+            size="sm"
+            w="auto"
+            value={String(pageSize)}
+            onChange={(e) => onPageSizeChange(Number(e.target.value))}
+          >
+            {pageSizes.map((size) => (
+              <option key={size} value={size}>
+                Show {size}
+              </option>
+            ))}
+          </Select>
+        </>
       )}
     </HStack>
   );
