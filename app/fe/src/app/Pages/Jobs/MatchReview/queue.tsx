@@ -227,6 +227,7 @@ export const Queue = ({
       value={query}
       onChange={(event) => setQuery(event.target.value)}
       aria-label="Search the list"
+      _focus={{ boxShadow: 'outline' }} // outside a FormControl, so the theme's suppressed ring has no stand-in
     />
   );
   // The side list's sort and filters, folded into one menu. The button counts

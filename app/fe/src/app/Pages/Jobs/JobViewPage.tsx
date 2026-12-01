@@ -187,7 +187,7 @@ export const JobViewPage = () => {
                   padding: '300',
                   minH: 'fit-content',
                 },
-                '& button:hover': {
+                '& button:hover:not(:focus-visible)': {
                   boxShadow: '0px 0px 4px 1px var(--chakra-colors-blue-50-40)',
                 },
               }}
