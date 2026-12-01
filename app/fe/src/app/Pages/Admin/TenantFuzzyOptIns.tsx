@@ -74,7 +74,7 @@ export const TenantFuzzyOptIns = () => {
 
   return (
     <VStack align="stretch" gap="200" mt="500">
-      <Box as="h3" textStyle="h3">
+      <Box as="h2" textStyle="h3">
         fuzzy matching pilot
       </Box>
 

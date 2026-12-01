@@ -76,7 +76,7 @@ const SetupMessage = ({ title, children }: { title: string; children: React.Reac
       padding="400"
       gap="400"
     >
-      <Box textStyle="h4" as="h4">
+      <Box textStyle="h4" as="h1">
         {title}
       </Box>
       {children}

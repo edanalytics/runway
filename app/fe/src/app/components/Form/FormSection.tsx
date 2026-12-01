@@ -12,7 +12,7 @@ export const FormSection = ({
   return (
     <VStack alignItems="flex-start" gap="300" w="100%" {...chakraProps}>
       {heading && (
-        <Box as="h4" textStyle="h4">
+        <Box as="h2" textStyle="h4">
           {heading}
         </Box>
       )}

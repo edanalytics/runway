@@ -29,7 +29,7 @@ export const SchoolYearConfigSection = () => {
   return (
     <VStack align="stretch" gap="200">
       <HStack justify="space-between" align="baseline">
-        <Box as="h3" textStyle="h3">
+        <Box as="h2" textStyle="h3">
           school year configuration
         </Box>
         {!isEditing && (

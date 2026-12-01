@@ -211,7 +211,7 @@ export const PartnerConfig = () => {
   return (
     <VStack align="stretch" gap="200" mt="500">
       <HStack justify="space-between" align="baseline">
-        <Box as="h3" textStyle="h3">
+        <Box as="h2" textStyle="h3">
           partner-wide configuration
         </Box>
         {!isEditing && (

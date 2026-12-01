@@ -161,7 +161,7 @@ const SubmissionSupport = ({
           <IconExclamation height={24} width={24} />
         </Box>
         <VStack alignItems="stretch" gap="100" flex="1" minWidth="0">
-          <Box as="h3" textStyle="bodyBold">
+          <Box as="h2" textStyle="bodyBold">
             {outcome === 'failed' ? 'Students could not be sent' : 'Some records could not be sent'}
           </Box>
           <Box opacity="0.85">
