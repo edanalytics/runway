@@ -1,6 +1,8 @@
 import { Box, Progress, usePrefersReducedMotion } from '@chakra-ui/react';
 import { ProgressStepStatus } from './JobProgressTracker';
 
+// The line is decorative: each step's hidden text carries its status. It's an li because the
+// tracker is an ol, and aria-hidden keeps it out of the list.
 export const ProgressLine = ({
   prevStepStatus,
   nextStepStatus,
@@ -12,7 +14,7 @@ export const ProgressLine = ({
   const isInProgress = prevStepStatus === 'done' && nextStepStatus === 'in progress';
   if (isInProgress && !prefersReducedMotion) {
     return (
-      <Box flexGrow={1}>
+      <Box as="li" aria-hidden="true" flexGrow={1}>
         <Progress colorScheme="progressGreen" bg="transparent" size="xs" isIndeterminate />
       </Box>
     );
@@ -22,6 +24,8 @@ export const ProgressLine = ({
   const isDone = nextStepStatus === 'done' || nextStepStatus === 'error';
   return (
     <Box
+      as="li"
+      aria-hidden="true"
       borderWidth="0px"
       flexGrow={1}
       height=".25rem"
