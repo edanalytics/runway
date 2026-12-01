@@ -177,7 +177,7 @@ const OdsYearContent = ({
         <Box bg={verified ? 'green.300' : 'pink.400'} borderRadius="20px" padding="100">
           {verified ? <IconCheckmark /> : <IconExclamation />}
         </Box>
-        <Box textStyle="h6" textColor="green.50">
+        <Box textStyle="h6" textColor="green.50" role="status">
           {verified ? 'verified' : 'failed verification'}{' '}
           {odsConfig.lastUseOn?.toLocaleDateString()}
         </Box>

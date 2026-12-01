@@ -229,7 +229,9 @@ export const PartnerConfig = () => {
         )}
       </HStack>
 
-      {generalError && <RunwayErrorBox message={generalError} showButton={false} mb="300" />}
+      {generalError && (
+        <RunwayErrorBox message={generalError} showButton={false} mb="300" role="alert" />
+      )}
 
       {/* One grid for both settings, so their controls line up: label, control,
           connection status, then the help text on its own row below. Labels wrap

@@ -51,7 +51,7 @@ const FileForDownload = ({ path, name, jobId }: { path: string; name: string; jo
         />
       </HStack>
       {hasDownloadError && (
-        <Box textStyle="body" textColor="pink.100">
+        <Box role="alert" textStyle="body" textColor="pink.100">
           error downloading file
         </Box>
       )}
