@@ -21,7 +21,7 @@ export const Nav = () => {
 
   return (
     // TODO: figure out why this width isn't being respected
-    <Box width="12rem" display="flex" flexDir="column" gap="300">
+    <Box as="nav" aria-label="Main" width="12rem" display="flex" flexDir="column" gap="300">
       <NavButton route="/assessments" icon={AssessmentIcon} text="assessments" />
       {doesAnyYearSendToOds && (
         <NavButton route="/ods-configs" icon={ODSConfigIcon} text="ODS configuration" />
