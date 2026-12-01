@@ -31,7 +31,7 @@ export const AppBar = () => {
     >
       <RouterLink to="/">
         <Box paddingY="400" paddingLeft="500">
-          <Image alt="logo" w="100px" src={logoUrl} />
+          <Image alt="Runway home" w="100px" src={logoUrl} />
         </Box>
       </RouterLink>
       <HStack textColor="green.600">
