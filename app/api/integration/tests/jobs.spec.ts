@@ -675,13 +675,16 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
   let jobA: SeededJob;
   let jobB: SeededJob;
   let jobEGlobal: SeededJob;
+  let jobC: SeededJob;
   let getLogsMock: jest.SpyInstance;
 
   beforeEach(async () => {
-    [jobA, jobB, jobEGlobal] = await Promise.all([
+    [jobA, jobB, jobEGlobal, jobC] = await Promise.all([
       seedJob({ odsConfig: odsConfigA2425, bundle: bundleA, tenant: tenantA }),
       seedJob({ odsConfig: odsConfigB2526, bundle: bundleA, tenant: tenantB }),
       seedJob({ odsConfig: odsConfigA2425, bundle: bundleA, tenant: tenantEGlobal }),
+      // tenantC has no ODS config fixture
+      seedJob({ sendToOds: false, schoolYearId: '2425', bundle: bundleA, tenant: tenantC }),
     ]);
   });
 
@@ -740,9 +743,9 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
         expectedStatus: 403,
       },
       {
-        description: 'SupportUser in another partner’s tenant -> forbidden',
-        sessionTenant: tenantC,
-        resourceJob: () => jobA,
+        description: 'SupportUser in a global tenant, job in another partner’s tenant -> forbidden',
+        sessionTenant: tenantDGlobal,
+        resourceJob: () => jobC,
         roles: SUPPORT_ROLES,
         expectedStatus: 403,
       },
