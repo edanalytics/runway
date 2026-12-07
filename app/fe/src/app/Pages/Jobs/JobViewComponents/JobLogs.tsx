@@ -3,6 +3,7 @@ import { GetJobDto, GetRunDto } from '@edanalytics/models';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getJobLogs } from '../../../api/queries/job.queries';
+import { isRedundantLastPage } from './jobLogPages';
 import { RunwaySearchInput } from '../../../components/RunwaySearchInput';
 
 const switchSx = {
@@ -63,16 +64,20 @@ const LogLines = ({ jobId, run }: { jobId: number; run: GetRunDto }) => {
   }, [query, newestFirst]);
 
   const fetchMore = async () => {
-    await fetchNextPage();
-    // A check that found nothing new adds an empty page, which every later refetch would
-    // replay. Drop it: the page before it already ends at the same position.
-    queryClient.setQueryData(logsQuery.queryKey, (old) => {
-      const pages = old?.pages ?? [];
-      const [previous, last] = pages.slice(-2);
-      return old && previous?.atEnd && last.events.length === 0
-        ? { pages: pages.slice(0, -1), pageParams: old.pageParams.slice(0, -1) }
-        : old;
-    });
+    const result = await fetchNextPage();
+    if (result.isError) {
+      // The API answers 400 when it won't take the cursor, such as an expired one, and
+      // retrying it would fail the same way. Start again from the head.
+      if ((result.error as { statusCode?: number }).statusCode === 400) {
+        await queryClient.resetQueries({ queryKey: logsQuery.queryKey });
+      }
+      return;
+    }
+    if (isRedundantLastPage(result.data?.pages ?? [])) {
+      queryClient.setQueryData(logsQuery.queryKey, (old) =>
+        old ? { pages: old.pages.slice(0, -1), pageParams: old.pageParams.slice(0, -1) } : old
+      );
+    }
   };
 
   if (isPending) {
@@ -241,7 +246,7 @@ const RunLogs = ({
 };
 
 export const JobLogs = ({ job }: { job: GetJobDto }) => {
-  const runs = [...(job.runs ?? [])].sort((a, b) => b.createdOn.getTime() - a.createdOn.getTime());
+  const runs = [...(job.runs ?? [])].sort((a, b) => b.id - a.id);
 
   if (!runs.length) {
     return (
