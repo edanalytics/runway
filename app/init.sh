@@ -102,6 +102,16 @@ if ! grep -q '^LOCAL_EXECUTOR=' ./api/.env; then
   ok "added LOCAL_EXECUTOR=docker to api/.env"
 fi
 
+if ! grep -q '^LOCAL_EXECUTOR_LOGS=' ./api/.env; then
+  echo 'LOCAL_EXECUTOR_LOGS=mock' >> ./api/.env
+  ok "added LOCAL_EXECUTOR_LOGS=mock to api/.env"
+fi
+
+if ! grep -q '^ENVLABEL=' ./api/.env; then
+  echo 'ENVLABEL=local' >> ./api/.env
+  ok "added ENVLABEL=local to api/.env"
+fi
+
 # ---------------------------------------------------------------------------
 # Step 3: npm install + Prisma generate
 # ---------------------------------------------------------------------------
