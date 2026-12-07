@@ -9,11 +9,11 @@ import {
 // locally. Enabled with LOCAL_EXECUTOR_LOGS=mock; api/mock-executor-logs.sql
 // points local runs at it with task ids of the form mock-<scenario>-<start ms>.
 //
-// Events have the shape the awslogs driver stores: one event per line of
-// container output, so multi-line output and tracebacks arrive split up, and
-// executor log lines carry their own timestamp as well as CloudWatch's. Only
-// events up to the current time are returned, so a run seeded to start now
-// fills in over a few minutes, like a live one.
+// The paging reproduces CloudWatch's (f/<offset> tokens, the same token handed
+// back at the end, only events up to now, so a run seeded to start now fills in
+// over a few minutes), because job-logs.service.ts relies on it. The log text
+// is illustrative: one event per line of container output, in the shape the
+// awslogs driver stores, but not kept in sync with executor/executor/executor.py.
 
 const LATENCY_MS = 400;
 
