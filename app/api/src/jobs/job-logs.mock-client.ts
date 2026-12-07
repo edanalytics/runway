@@ -1,6 +1,7 @@
 import {
   GetLogEventsCommand,
   GetLogEventsCommandOutput,
+  InvalidParameterException,
   ResourceNotFoundException,
 } from '@aws-sdk/client-cloudwatch-logs';
 
@@ -374,6 +375,13 @@ export class MockExecutorLogsClient {
     }
 
     const events = SCENARIOS[scenario](Number(startMs)).filter((e) => e.timestamp <= Date.now());
+    // Cursors are the f/<offset> tokens handed out below; CloudWatch rejects any other
+    if (nextToken && !/^f\/\d+$/.test(nextToken)) {
+      throw new InvalidParameterException({
+        message: 'The specified nextToken is invalid.',
+        $metadata: {},
+      });
+    }
     const from = nextToken ? Number(nextToken.split('/')[1]) : 0;
     const page = events.slice(from, from + limit);
     // Like CloudWatch, hand back the same token once there's nothing further
