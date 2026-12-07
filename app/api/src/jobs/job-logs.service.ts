@@ -23,6 +23,10 @@ const PAGE_SIZE = 10000;
 // costs one extra request at the end. Cap the requests rather than following
 // short pages indefinitely.
 const MAX_REQUESTS_PER_PAGE = 5;
+// Bounds the whole page, SDK retries included, so a slow CloudWatch fails the
+// request rather than hanging it. Up to five full 10,000-event reads at a few
+// seconds each, and well under the load balancer's 60s idle timeout.
+const PAGE_DEADLINE_MS = 15000;
 
 export type GetJobLogsResult =
   | { status: 'SUCCESS'; data: GetJobLogsDto }
@@ -32,15 +36,22 @@ export type GetJobLogsResult =
 export class JobLogsService {
   private readonly logger = new Logger(JobLogsService.name);
   private readonly logsClient: {
-    send(command: GetLogEventsCommand): Promise<GetLogEventsCommandOutput>;
+    send(
+      command: GetLogEventsCommand,
+      options?: { abortSignal?: AbortSignal }
+    ): Promise<GetLogEventsCommandOutput>;
   };
 
   constructor(
     @Inject(PRISMA_READ_ONLY) private readonly prisma: PrismaClient,
     private readonly appConfig: AppConfigService
   ) {
+    const localLogs = this.appConfig.get('LOCAL_EXECUTOR_LOGS');
+    if (localLogs && !this.appConfig.isDevEnvironment()) {
+      this.logger.warn(`LOCAL_EXECUTOR_LOGS=${localLogs} is set but NODE_ENV is not "development"`);
+    }
     this.logsClient =
-      this.appConfig.get('LOCAL_EXECUTOR_LOGS') === 'mock' && this.appConfig.isDevEnvironment()
+      localLogs === 'mock' && this.appConfig.isDevEnvironment()
         ? new MockExecutorLogsClient()
         : new CloudWatchLogsClient({ region: this.appConfig.get('AWS_REGION') });
   }
@@ -74,6 +85,7 @@ export class JobLogsService {
 
     const events: GetJobLogEventDto[] = [];
     let token = cursor;
+    const abortSignal = AbortSignal.timeout(PAGE_DEADLINE_MS);
     for (let i = 0; i < MAX_REQUESTS_PER_PAGE && events.length < PAGE_SIZE; i++) {
       let response;
       try {
@@ -84,7 +96,8 @@ export class JobLogsService {
             startFromHead: true,
             limit: PAGE_SIZE - events.length,
             nextToken: token,
-          })
+          }),
+          { abortSignal }
         );
       } catch (e) {
         // The stream doesn't exist until the container writes to it, and
@@ -96,8 +109,9 @@ export class JobLogsService {
           return { status: 'ERROR', code: 'STREAM_NOT_FOUND' };
         }
         // A cursor CloudWatch won't accept, such as one from another run's
-        // stream, is the caller's mistake rather than a failure
-        if (e instanceof InvalidParameterException && cursor !== undefined) {
+        // stream, is the caller's mistake rather than a failure. Only the
+        // first request uses it; later ones use CloudWatch's own tokens.
+        if (e instanceof InvalidParameterException && token === cursor && cursor !== undefined) {
           return { status: 'ERROR', code: 'INVALID_CURSOR' };
         }
         throw e;

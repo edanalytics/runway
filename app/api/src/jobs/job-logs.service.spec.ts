@@ -166,6 +166,27 @@ describe('JobLogsService', () => {
     await expect(service.getLogs(1, 10)).rejects.toThrow('bad group');
   });
 
+  it('throws when CloudWatch rejects a token it issued itself, after the caller’s cursor was accepted', async () => {
+    logsSend
+      .mockResolvedValueOnce(page('f/1', ['hello']))
+      .mockRejectedValueOnce(
+        new InvalidParameterException({ message: 'bad group', $metadata: {} })
+      );
+
+    await expect(service.getLogs(1, 10, 'f/0')).rejects.toThrow('bad group');
+  });
+
+  it('bounds every request of a page by one deadline', async () => {
+    logsSend.mockResolvedValueOnce(page('f/1', ['a'])).mockResolvedValueOnce(page('f/1'));
+
+    await service.getLogs(1, 10);
+
+    const signals = logsSend.mock.calls.map(([, options]) => options.abortSignal);
+    expect(signals).toHaveLength(2);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(signals[1]).toBe(signals[0]);
+  });
+
   it('throws other CloudWatch errors', async () => {
     logsSend.mockRejectedValue(new Error('AccessDeniedException'));
 
