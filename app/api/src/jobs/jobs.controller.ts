@@ -329,6 +329,10 @@ export class JobsController {
         throw new NotFoundException(`No executor task recorded for run ${runId} of job ${jobId}`);
       case 'STREAM_NOT_FOUND':
         throw new NotFoundException(`Executor logs not found for run ${runId} of job ${jobId}`);
+      default: {
+        const unhandled: never = result.code;
+        throw new InternalServerErrorException(`Unknown error reading logs: ${unhandled}`);
+      }
     }
   }
 

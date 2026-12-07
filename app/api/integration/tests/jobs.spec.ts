@@ -7,6 +7,7 @@ import {
   tenantEGlobal,
   tenantB,
   tenantX,
+  tenantC,
 } from '../fixtures/context-fixtures/tenant-fixtures';
 import { userA, userB, userX } from '../fixtures/user-fixtures';
 import { sessionData } from '../helpers/session/session-factory';
@@ -673,12 +674,14 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
 
   let jobA: SeededJob;
   let jobB: SeededJob;
+  let jobEGlobal: SeededJob;
   let getLogsMock: jest.SpyInstance;
 
   beforeEach(async () => {
-    [jobA, jobB] = await Promise.all([
+    [jobA, jobB, jobEGlobal] = await Promise.all([
       seedJob({ odsConfig: odsConfigA2425, bundle: bundleA, tenant: tenantA }),
       seedJob({ odsConfig: odsConfigB2526, bundle: bundleA, tenant: tenantB }),
+      seedJob({ odsConfig: odsConfigA2425, bundle: bundleA, tenant: tenantEGlobal }),
     ]);
   });
 
@@ -729,10 +732,18 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
         expectedStatus: 200,
       },
       {
-        description: 'non-SupportUser in a global tenant of the same partner -> forbidden',
+        description:
+          'SupportUser in a global tenant, job owned by another global tenant -> forbidden',
         sessionTenant: tenantDGlobal,
-        resourceJob: () => jobB,
-        roles: USER_ROLE,
+        resourceJob: () => jobEGlobal,
+        roles: SUPPORT_ROLES,
+        expectedStatus: 403,
+      },
+      {
+        description: 'SupportUser in another partner’s tenant -> forbidden',
+        sessionTenant: tenantC,
+        resourceJob: () => jobA,
+        roles: SUPPORT_ROLES,
         expectedStatus: 403,
       },
     ])('$description', async ({ sessionTenant, resourceJob, roles, expectedStatus }) => {
@@ -748,6 +759,52 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
       } else {
         expect(getLogsMock).not.toHaveBeenCalled();
       }
+    });
+
+    // Roles are fixed sets, so these remove one privilege from a role that otherwise gets in
+    it('SupportUser in the job’s tenant without job.logs.read -> forbidden', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+
+      const res = await withoutPrivilege('job.logs.read', () =>
+        request(app.getHttpServer()).get(endpoint(jobA)).set('Cookie', [cookie])
+      );
+
+      expect(res.status).toBe(403);
+      expect(getLogsMock).not.toHaveBeenCalled();
+    });
+
+    it('SupportUser in a global tenant without job.metatenant.logs.read -> forbidden', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantDGlobal, SUPPORT_ROLES)).cookies;
+
+      const res = await withoutPrivilege('job.metatenant.logs.read', () =>
+        request(app.getHttpServer()).get(endpoint(jobB)).set('Cookie', [cookie])
+      );
+
+      expect(res.status).toBe(403);
+      expect(getLogsMock).not.toHaveBeenCalled();
+    });
+
+    // The job's own tenant doesn't need the metatenant privilege
+    it('SupportUser in the job’s tenant without job.metatenant.logs.read -> allowed', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+
+      const res = await withoutPrivilege('job.metatenant.logs.read', () =>
+        request(app.getHttpServer()).get(endpoint(jobA)).set('Cookie', [cookie])
+      );
+
+      expect(res.status).toBe(200);
+    });
+
+    it.each([
+      { code: 'STREAM_NOT_FOUND', status: 404 },
+      { code: 'INVALID_CURSOR', status: 400 },
+    ] as const)('maps $code to $status', async ({ code, status }) => {
+      getLogsMock.mockResolvedValue({ status: 'ERROR', code });
+      const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+
+      const res = await request(app.getHttpServer()).get(endpoint(jobA)).set('Cookie', [cookie]);
+
+      expect(res.status).toBe(status);
     });
 
     it('passes the cursor through to the service', async () => {
