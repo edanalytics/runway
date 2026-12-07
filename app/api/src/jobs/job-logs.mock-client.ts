@@ -356,6 +356,11 @@ const SCENARIOS: Record<string, (startMs: number) => Event[]> = {
     ).events;
   },
 
+  // An error the service doesn't map, so the UI's "error loading logs" state shows
+  error: () => {
+    throw new Error('AccessDeniedException: mock executor logs failure');
+  },
+
   // The stream exists but the container hasn't written to it yet
   empty: () => [],
 };

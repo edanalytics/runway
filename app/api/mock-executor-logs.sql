@@ -26,7 +26,7 @@ assigned AS (
       WHEN 'success' THEN (ARRAY['success', 'long'])[1 + (n - 1) % 2]
       WHEN 'error' THEN (ARRAY['earthmover-error', 'insufficient-matches', 'missing'])[1 + (n - 1) % 3]
       -- A run in progress: start its logs now so they fill in over a few minutes
-      ELSE (ARRAY['success', 'empty', 'missing'])[1 + (n - 1) % 3]
+      ELSE (ARRAY['success', 'empty', 'missing', 'error'])[1 + (n - 1) % 4]
     END AS scenario,
     status IN ('new', 'running') AS live
   FROM ranked
