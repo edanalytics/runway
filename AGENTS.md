@@ -158,7 +158,7 @@ sequenceDiagram
 | **SSM Parameter Store** | App | ECS cluster/subnet/task definition config |
 | **Secrets Manager** | App | Database credentials, app config |
 | **EventBridge** | App | Run-completion notifications (Slack, etc.) |
-| **CloudWatch Logs** | App | Support users read the executor logs of each of a job's runs (`GET /jobs/:jobId/runs/:runId/logs`, paged by cursor; shown on the job view page behind `job.logs.read`), located from the ECS task ARN and size stored on the run |
+| **CloudWatch Logs** | App | Support users read the executor logs of each of a job's runs (`GET /jobs/:jobId/runs/:runId/logs`, paged by cursor; shown on the job view page behind `job.logs.read`), located from the ECS task ARN and size stored on the run. In a deployed env, reads need the `ExecutorLogsRead` IAM policy on the Beanstalk role (`cloudformation/templates/beanstalk.yml`, owned by cloud engineering) and `ENVLABEL` set on the app; without the policy every read is a 500 |
 | **ECR** | CI/CD | Executor Docker image registry |
 
 ### Key Files — AWS Touchpoints
