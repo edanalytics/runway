@@ -36,6 +36,7 @@ const LogLines = ({ jobId, run }: { jobId: number; run: GetRunDto }) => {
   const [wrapLines, setWrapLines] = useState(true);
   const [newestFirst, setNewestFirst] = useState(false);
   const [search, setSearch] = useState<string | undefined>();
+  const [cursorRejected, setCursorRejected] = useState(false);
 
   // Keyed by position in the stream, which stays put when filtering or sorting.
   // Timestamps are formatted once here rather than on every render of every line.
@@ -66,13 +67,12 @@ const LogLines = ({ jobId, run }: { jobId: number; run: GetRunDto }) => {
   const fetchMore = async () => {
     const result = await fetchNextPage();
     if (result.isError) {
-      // The API answers 400 when it won't take the cursor, such as an expired one, and
-      // retrying it would fail the same way. Start again from the head.
-      if ((result.error as { statusCode?: number }).statusCode === 400) {
-        await queryClient.resetQueries({ queryKey: logsQuery.queryKey });
-      }
+      // The API answers 400 when it rejects the cursor (for example, an expired one), and
+      // retrying it would fail the same way. The loaded lines stay; reloading is the reader's call.
+      setCursorRejected((result.error as { statusCode?: number }).statusCode === 400);
       return;
     }
+    setCursorRejected(false);
     if (isRedundantLastPage(result.data?.pages ?? [])) {
       queryClient.setQueryData(logsQuery.queryKey, (old) =>
         old ? { pages: old.pages.slice(0, -1), pageParams: old.pageParams.slice(0, -1) } : old
@@ -163,6 +163,17 @@ const LogLines = ({ jobId, run }: { jobId: number; run: GetRunDto }) => {
               ? `end of logs as of ${checkedAt}`
               : `no more lines as of ${checkedAt}: the run is still running`}
           </Box>
+        )}
+        {cursorRejected && (
+          <Button
+            {...linkProps}
+            onClick={() => {
+              setCursorRejected(false);
+              queryClient.resetQueries({ queryKey: logsQuery.queryKey });
+            }}
+          >
+            reload from start
+          </Button>
         )}
         {/* Offered at the end for finished jobs too: background matching keeps logging after the run is done */}
         {hasNextPage && (
