@@ -85,6 +85,7 @@ export class JobLogsService {
 
     const events: GetJobLogEventDto[] = [];
     let token = cursor;
+    // The SDK's retry backoff doesn't observe the signal, so a page can outlast the bound by the backoff delay
     const abortSignal = AbortSignal.timeout(PAGE_DEADLINE_MS);
     for (let i = 0; i < MAX_REQUESTS_PER_PAGE && events.length < PAGE_SIZE; i++) {
       let response;
