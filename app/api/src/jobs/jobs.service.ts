@@ -4,95 +4,47 @@ import {
   JsonArray,
   toGetJobTemplateDto,
 } from '@edanalytics/models';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import type { FileStatus, Job, JobFile, PrismaClient, Tenant } from '@prisma/client';
 import { FileService } from '../files/file.service';
 import { rosterFileKey } from '../earthbeam/roster-path';
 import { PRISMA_READ_ONLY } from '../database';
 import { EarthbeamBundlesService } from '../earthbeam/earthbeam-bundles.service';
 import { AppConfigService } from '../config/app-config.service';
-import {
-  ExecutorService,
-  ExecutorStartResult,
-  EXECUTOR_SERVICE,
-} from '../earthbeam/executor/executor.service';
 import { ApiTokenClient } from '../external-api/external-api-token-client.decorator';
-
-/**
- * Far more than a reviewer will work through (typically under 10, at most a
- * few hundred). Past it, the file itself needs fixing. At the limit, with ten
- * suggestions each, the response is about 3.5 MB.
- */
-export const MATCH_REVIEW_STUDENT_LIMIT = 1000;
+import { lockJobRow } from './job-row-lock';
+import { RunsService } from './runs.service';
 
 @Injectable()
 export class JobsService {
-  private readonly logger = new Logger(JobsService.name);
   constructor(
     @Inject(PRISMA_READ_ONLY) private prisma: PrismaClient,
     private fileService: FileService,
-    @Inject(EXECUTOR_SERVICE) private executor: ExecutorService,
     private bundleService: EarthbeamBundlesService,
-    private appConfig: AppConfigService
+    private appConfig: AppConfigService,
+    private runService: RunsService
   ) {}
 
+  private findFullRun<TInclude extends Prisma.RunInclude>(jobId: Job['id'], include: TInclude) {
+    return this.prisma.run.findFirst({
+      where: { jobId, kind: 'full' },
+      // A job has one full run; the latest, should it ever have more.
+      orderBy: { id: 'desc' },
+      include,
+    });
+  }
+
+  /** The full run's. A send run's surface through its students. */
   async getStatusUpdates(jobId: Job['id']) {
-    const lastRun = await this.prisma.run.findFirst({
-      where: { jobId },
-      orderBy: { createdOn: 'desc' },
-      include: { runUpdate: true },
-    });
-    return lastRun?.runUpdate;
+    const fullRun = await this.findFullRun(jobId, { runUpdate: true });
+    return fullRun?.runUpdate;
   }
 
+  /** The full run's. A send run's surface through its students. */
   async getErrors(jobId: Job['id']) {
-    const lastRun = await this.prisma.run.findFirst({
-      where: { jobId },
-      orderBy: { createdOn: 'desc' },
-      include: { runError: true },
-    });
-    return lastRun?.runError;
-  }
-
-  /** Overridable so tests can reach the limit without seeding 1,000 students. */
-  studentMatchReviewLimit = MATCH_REVIEW_STUDENT_LIMIT;
-
-  /**
-   * The job's students to match, each with every run's result for it and each
-   * result's suggestions in order.
-   */
-  async getStudentMatchResults(jobId: Job['id']) {
-    const count = await this.prisma.studentInputDetails.count({ where: { jobId } });
-    if (count > this.studentMatchReviewLimit) {
-      return { count, students: null };
-    }
-
-    const inputs = await this.prisma.studentInputDetails.findMany({
-      where: { jobId },
-      // Only for a stable order: correlation ids are opaque hashes, so it
-      // means nothing to a reviewer.
-      orderBy: { correlationId: 'asc' },
-      include: {
-        studentMatchResult: {
-          orderBy: { runId: 'asc' },
-          include: { studentMatchSuggestion: { orderBy: { ordinal: 'asc' } } },
-        },
-      },
-    });
-    return {
-      // The fetched length, not the first count: students reported between the
-      // two queries would make count and students disagree.
-      count: inputs.length,
-      // Prisma names each relation after its table; the API calls them results
-      // and suggestions.
-      students: inputs.map(({ studentMatchResult, ...input }) => ({
-        ...input,
-        results: studentMatchResult.map(({ studentMatchSuggestion, ...result }) => ({
-          ...result,
-          suggestions: studentMatchSuggestion,
-        })),
-      })),
-    };
+    const fullRun = await this.findFullRun(jobId, { runError: true });
+    return fullRun?.runError;
   }
 
   async resolveJobDestination(input: { schoolYearId: string; tenant: Tenant }): Promise<
@@ -332,12 +284,16 @@ export class JobsService {
     });
 
     // ─── Create job ─────────────────────────────────────────────────────────
-    // Snapshot the partner's matching mode so every run of this job uses the
+    // Snapshot the effective matching mode so every run of this job uses the
     // mode in effect at creation. Read explicitly — the column default is
-    // migration safety, not the creation path.
-    const partner = await prisma.partner.findUniqueOrThrow({
-      where: { id: tenant.partnerId },
-      select: { idMatchingMode: true },
+    // migration safety, not the creation path — and from the database, since
+    // the session's tenant dates from login.
+    const { tenantFuzzyOptIn, partner } = await prisma.tenant.findUniqueOrThrow({
+      where: { code_partnerId: { code: tenant.code, partnerId: tenant.partnerId } },
+      select: {
+        tenantFuzzyOptIn: true,
+        partner: { select: { idMatchingMode: true } },
+      },
     });
 
     const job = await prisma.job.create({
@@ -349,7 +305,7 @@ export class JobsService {
         template: toGetJobTemplateDto(bundle),
         inputParams: enrichedParams,
         configStatus: 'input_complete', // TODO: job config used to be a multi-step process, but not anymore and this col should probably be removed
-        idMatchingMode: partner.idMatchingMode,
+        idMatchingMode: tenantFuzzyOptIn ? 'fuzzy' : partner.idMatchingMode,
         tenantCode: tenant.code,
         partnerId: tenant.partnerId,
         apiIssuer: apiClient?.issuer,
@@ -438,66 +394,51 @@ export class JobsService {
     });
   }
 
-  async startJob(job: Job & { files: JobFile[] }, prisma: PrismaClient) {
+  async startJob(
+    job: Job & { files: JobFile[] },
+    prisma: PrismaClient
+  ): Promise<
+    | { status: 'SUCCESS' }
+    | {
+        status: 'ERROR';
+        code: 'job_config_incomplete' | 'job_already_started' | 'failed_to_start_executor';
+      }
+  > {
     if (
       job.configStatus !== 'input_complete' ||
       job.files.some((file) => file.status !== 'upload_complete')
     ) {
-      return { result: 'JOB_CONFIG_INCOMPLETE', job };
+      return { status: 'ERROR', code: 'job_config_incomplete' };
     }
 
-    const runs = await prisma.run.findMany({ where: { jobId: job.id } });
-    if (runs.some((run) => run.status === 'running' || run.status === 'new')) {
-      return { result: 'JOB_IN_PROGRESS', job };
-    }
+    const outcome = await prisma.$transaction(
+      async (tx) => {
+        // So two starts can't both find the job without a run.
+        await lockJobRow(tx, job.id, 'FOR NO KEY UPDATE');
 
-    const run = await prisma.run.create({
-      data: {
-        jobId: job.id,
-        status: 'new', // it may take aws a few min to start the run, so we won't update this status as part of this function
-      },
-      include: { job: { include: { schoolYear: true, files: true } } },
-    });
+        // A job is started once: re-running isn't supported.
+        if (await tx.run.findFirst({ where: { jobId: job.id }, select: { id: true } })) {
+          return { status: 'ERROR', code: 'job_already_started' } as const;
+        }
 
-    let startResult: ExecutorStartResult;
-    try {
-      startResult = await this.executor.start(run);
-    } catch (e) {
-      this.logger.error(`Failed to start run ${run.id}: ${e}`);
-
-      await prisma.run.update({
-        where: { id: run.id },
-        data: {
-          status: 'error',
-          runError: {
-            create: {
-              code: 'failed_to_start_executor',
-              payload: { stacktrace: 'stacktrace unavailable' },
-            },
+        const run = await tx.run.create({
+          data: {
+            jobId: job.id,
+            kind: 'full',
+            status: 'new', // it may take aws a few min to start the run, so we won't update this status as part of this function
           },
-          runUpdate: {
-            create: {
-              action: 'done',
-              status: 'failure',
-            },
-          },
-        },
-      });
-
-      return { result: 'JOB_START_FAILED', job, error: e };
-    }
-
-    if (startResult.ecsTaskArn || startResult.taskSize) {
-      try {
-        await prisma.run.update({
-          where: { id: run.id },
-          data: { ecsTaskArn: startResult.ecsTaskArn, taskSize: startResult.taskSize },
+          include: { job: { include: { schoolYear: true, files: true } } },
         });
-      } catch (e) {
-        this.logger.error(`Failed to record ECS task for run ${run.id}: ${e}`);
-      }
+        return { status: 'SUCCESS', run } as const;
+      },
+      // Each statement sees what committed before it, so reading the runs
+      // sees a run committed while this transaction waited at the lock.
+      { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted }
+    );
+    if (outcome.status === 'ERROR') {
+      return outcome;
     }
 
-    return { result: 'JOB_STARTED', job, run };
+    return this.runService.launch(outcome.run, prisma);
   }
 }

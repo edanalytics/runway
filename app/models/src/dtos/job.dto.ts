@@ -17,6 +17,13 @@ import { GetSchoolYearDto } from './school-year.dto';
 import { GetRunDto } from './run.dto';
 import { GetUserDto } from './user.dto';
 import { GetJobNoteDto } from './job-note.dto';
+import { GetStudentMatchCountsDto, outstandingStudents } from './student-match-results.dto';
+
+/** The Executor's file of the students a fuzzy full run matched without review. */
+export const AUTO_MATCHES_FILE_NAME = 'auto_matches.csv';
+
+/** The Executor's file of the input rows an ID-based full run couldn't match to a student. */
+export const UNMATCHED_STUDENTS_FILE_NAME = 'input_no_student_id_match.csv';
 
 interface IBaseJobDto {
   id: number;
@@ -36,8 +43,8 @@ export class JobInputParamDto extends GetJobTemplateInputParamDto {
 
 export type DtoableJob = Job & {
   files: JobFile[];
-  runs?: Array<Run & { runError?: RunError[]; }>;
-  studentsToMatchCount: number;
+  runs?: Array<Run & { runError?: RunError[] }>;
+  studentMatchCounts: GetStudentMatchCountsDto;
 };
 export type TJobDisplayStatus =
   | Exclude<GetRunDto['status'], null>
@@ -99,13 +106,27 @@ export class GetJobDto
   @Expose()
   isResolved: boolean;
 
-  /** How many students the Executor sent for review. */
   @Expose()
-  studentsToMatchCount: number;
+  @Type(() => GetStudentMatchCountsDto)
+  studentMatchCounts: GetStudentMatchCountsDto;
 
   /** Snapshotted from the partner when the job was created. */
   @Expose()
   idMatchingMode: $Enums.IdMatchingMode;
+
+  /**
+   * Whether one of the job's runs recorded an `AUTO_MATCHES_FILE_NAME` output
+   * file, which its download route serves. The API sets it from each run's
+   * `runOutputFile` rows for that name, which aren't exposed; afterwards, as in
+   * the frontend, the serialized value is kept.
+   */
+  @Expose()
+  @Transform(
+    ({ obj, value }) =>
+      value ??
+      (obj.runs ?? []).some((run: { runOutputFile?: unknown[] }) => !!run.runOutputFile?.length)
+  )
+  hasAutoMatches: boolean;
 
   @Expose()
   apiClientName: string | null;
@@ -128,8 +149,13 @@ export class GetJobDto
   @Transform(({ obj }) => !!obj.apiClientId || !!obj.isApiInitiated)
   isApiInitiated: boolean;
 
-  get lastRun(): GetRunDto | undefined {
-    return this.runs?.slice().sort((a, b) => b.createdOn.getTime() - a.createdOn.getTime())[0];
+  /**
+   * The job's full run: it has one, since it's started once, and the latest by
+   * id should it ever have more. Its send runs count through its students and
+   * combined summary.
+   */
+  get fullRun(): GetRunDto | undefined {
+    return this.runs?.filter((run) => run.kind === 'full').sort((a, b) => b.id - a.id)[0];
   }
 
   get displayName() {
@@ -138,8 +164,8 @@ export class GetJobDto
 
   /**
    * "status" on a job is a composite of a number of different properties:
-   * - the status of the last run
-   * - whether the last run had unmatched students or resource errors
+   * - the status of the full run
+   * - whether the job has outstanding students or resource errors
    * - whether a user marked the job as resolved
    * ... and possible others in the future.
    */
@@ -147,7 +173,7 @@ export class GetJobDto
     return this.isResolved ? 'resolved' : this.originalStatus;
   }
   get originalStatus(): TJobDisplayStatus | null {
-    const status = this.lastRun?.status;
+    const status = this.fullRun?.status;
     if (!status) {
       return null;
     }
@@ -167,23 +193,22 @@ export class GetJobDto
   }
 
   /**
-   * Fuzzy mode: students waiting for a reviewer to pick their match in Runway,
-   * whose records aren't delivered until then. Never in fuzzy background mode,
-   * where the ID-based run has already delivered them.
+   * Fuzzy mode: outstanding students (`outstandingStudents`). Never in fuzzy
+   * background mode, where the ID-based run has delivered.
    */
   get hasFuzzyStudentsToMatch() {
-    return this.idMatchingMode === 'fuzzy' && this.studentsToMatchCount > 0;
+    return this.idMatchingMode === 'fuzzy' && outstandingStudents(this.studentMatchCounts) > 0;
   }
 
   /**
    * ID-based matching (`id_based`, and the ID-based run of fuzzy background
-   * mode): students whose IDs the last run couldn't find. The user fixes the
+   * mode): students whose IDs the full run couldn't find. The user fixes the
    * IDs in the file and reprocesses it.
    */
   get hasIdBasedUnmatchedStudents() {
     return (
-      this.lastRun?.unmatchedStudentsInfo?.count !== undefined &&
-      this.lastRun?.unmatchedStudentsInfo?.count > 0
+      this.fullRun?.unmatchedStudentsInfo?.count !== undefined &&
+      this.fullRun?.unmatchedStudentsInfo?.count > 0
     );
   }
 
@@ -191,16 +216,31 @@ export class GetJobDto
     return this.resourceErrors.length > 0;
   }
   get resourceErrors() {
-    return getResourceErrors(this.lastRun?.summary, this.template.reportResources);
+    return getResourceErrors(this.combinedSummary, this.template.reportResources);
   }
 
   get resourceSummaries() {
-    const summary = this.lastRun?.summary;
-    return summary ? getResourceSummaries(summary) : undefined;
+    const combined = this.combinedSummary;
+    return combined ? getResourceSummaries(combined) : undefined;
+  }
+
+  /**
+   * One summary, in a run summary's shape, of what the job's successful runs
+   * report delivering: the full run, when it succeeded, and each successful
+   * send run, which deliver disjoint students. A failed send run's partial
+   * loads are left out; its students are run-failed until resent.
+   */
+  get combinedSummary() {
+    const fullRun = this.fullRun;
+    const delivered = [
+      ...(fullRun?.status === 'success' ? [fullRun] : []),
+      ...(this.runs ?? []).filter(({ kind, status }) => kind === 'send' && status === 'success'),
+    ];
+    return combineRunSummaries(delivered.map(({ summary }) => summary));
   }
 
   get displayStartedOn() {
-    const createdOn = this.lastRun?.createdOn;
+    const createdOn = this.fullRun?.createdOn;
     return createdOn
       ? `${createdOn.toLocaleDateString()} ${createdOn.toLocaleTimeString('en-US', {
           hour: '2-digit',
@@ -210,7 +250,7 @@ export class GetJobDto
   }
 
   get isComplete() {
-    return this.lastRun?.status === 'success' || this.lastRun?.status === 'error';
+    return this.fullRun?.status === 'success' || this.fullRun?.status === 'error';
   }
 
   // Intentionally not exposing
@@ -239,7 +279,41 @@ export const getResourceSummaries = (
     })
   );
 
-/** The resources with failed records in a run's summary that the bundle reports on. */
+/**
+ * Runs' summaries combined into one, in a run summary's shape, with each
+ * resource's counts summed. A resource missing from a run counts nothing
+ * there. Null when no run has a summary.
+ */
+const combineRunSummaries = (summaries: GetRunDto['summary'][]) => {
+  const reported = summaries.filter(
+    (summary): summary is NonNullable<GetRunDto['summary']> => summary !== null
+  );
+  if (reported.length === 0) {
+    return null;
+  }
+  const combined: Record<
+    string,
+    { records_processed: number; records_skipped: number; records_failed: number }
+  > = {};
+  for (const summary of reported) {
+    for (const [resource, counts] of Object.entries(summary)) {
+      const sum = (combined[resource] ??= {
+        records_processed: 0,
+        records_skipped: 0,
+        records_failed: 0,
+      });
+      sum.records_processed += counts['records_processed'] ?? 0;
+      sum.records_skipped += counts['records_skipped'] ?? 0;
+      sum.records_failed += counts['records_failed'] ?? 0;
+    }
+  }
+  return combined;
+};
+
+/**
+ * The resources in a run's summary that the bundle reports on and that failed
+ * records or sent none at all.
+ */
 export const getResourceErrors = (
   summary: GetRunDto['summary'] | undefined,
   reportResources: string[] | null | undefined
@@ -247,7 +321,10 @@ export const getResourceErrors = (
   const reportableResources = reportResources ?? [];
 
   return Object.entries(summary ? getResourceSummaries(summary) : {})
-    .filter(([resource, { failed }]) => failed > 0 && reportableResources.includes(resource))
+    .filter(
+      ([resource, { failed, success }]) =>
+        (failed > 0 || success === 0) && reportableResources.includes(resource)
+    )
     .map(([resource, { skipped, failed, success }]) => ({
       resource,
       failed,

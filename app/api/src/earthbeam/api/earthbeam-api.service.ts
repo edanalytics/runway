@@ -1,8 +1,13 @@
 import {
+  AUTO_MATCHES_FILE_NAME,
   EarthbeamApiJobResponseDto,
   GetJobTemplateDto,
   JobInputParamDto,
   getResourceErrors,
+  hasSchoolYears,
+  isInJobYear,
+  outstandingStudents,
+  UNMATCHED_STUDENTS_FILE_NAME,
 } from '@edanalytics/models';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
@@ -13,6 +18,7 @@ import {
 } from '@prisma/client';
 import { PRISMA_READ_ONLY } from 'api/src/database';
 import { EncryptionService } from 'api/src/encryption/encryption.service';
+import { advanceRunStatus } from '../../jobs/run-status';
 import { plainToInstance } from 'class-transformer';
 import {
   earthbeamErrorUpdateEndpoint,
@@ -29,6 +35,10 @@ import { rosterFileKey } from 'api/src/earthbeam/roster-path';
 import { AppConfigService } from 'api/src/config/app-config.service';
 import { groupBy, mapValues } from 'lodash';
 import {
+  StudentMatchReviewService,
+  noStudentsToMatch,
+} from 'api/src/jobs/student-match-review.service';
+import {
   EventEmitterService,
   EVENT_EMITTER_SERVICE,
 } from 'api/src/event-emitter/event-emitter.service';
@@ -42,7 +52,8 @@ export class EarthbeamApiService {
     private readonly encryptionService: EncryptionService,
     private readonly fileService: FileService,
     private readonly configService: AppConfigService,
-    @Inject(EVENT_EMITTER_SERVICE) private readonly eventEmitter: EventEmitterService
+    @Inject(EVENT_EMITTER_SERVICE) private readonly eventEmitter: EventEmitterService,
+    private readonly studentMatchReviewService: StudentMatchReviewService
   ) {}
 
   async earthbeamInputForRun(runId: Run['id']) {
@@ -155,10 +166,19 @@ export class EarthbeamApiService {
     // Pure fuzzy does no roster matching at all, so neither roster source is
     // handed over. id_based_fuzzy_background still needs them.
     const usesIdBasedMatching = idMatchingMode !== 'fuzzy';
-    // Share identity service only if the executor needs it
-    const needsIdentityService = idMatchingMode !== 'id_based';
+    // Share identity service only if the executor needs it. A send run
+    // matches no one: it delivers the answers of exactly its recorded
+    // decisions.
+    const needsIdentityService = run.kind === 'full' && idMatchingMode !== 'id_based';
+
+    let send: EarthbeamApiJobResponseDto['send'];
+    if (run.kind === 'send') {
+      const students = await this.studentsForSendRun(runId, job.schoolYear.endYear);
+      send = { runId, students };
+    }
 
     const payload: EarthbeamApiJobResponseDto = {
+      runType: run.kind,
       appDataBasePath: `${job.fileProtocol}://${job.fileBucketOrHost}/${job.fileBasePath}`,
       inputFiles: filesForEarthbeam,
       inputParams: paramsForEarthbeam,
@@ -190,6 +210,7 @@ export class EarthbeamApiService {
       },
       crossYearMatchAvailable,
       idMatchingMode,
+      send,
       sendToOds: job.sendToOds,
       // When cross-year matching is available, the executor pulls the roster
       // from EDU via appUrls.roster, so the S3 file path would be a dangling
@@ -216,11 +237,114 @@ export class EarthbeamApiService {
     };
   }
 
-  async completeRun(runId: Run['id'], status: 'success' | 'error', prisma: PrismaClient) {
+  /**
+   * A send run's students, in correlation-id order. Throws if any decision's
+   * school years are missing or malformed: submit refuses such a match, so
+   * that is a broken invariant.
+   */
+  private async studentsForSendRun(
+    runId: Run['id'],
+    endYear: number
+  ): Promise<NonNullable<EarthbeamApiJobResponseDto['send']>['students']> {
+    const sendRunDecisions = await this.prisma.sendRunDecision.findMany({
+      where: { runId },
+      orderBy: { correlationId: 'asc' },
+      select: {
+        correlationId: true,
+        studentMatchDecision: {
+          select: {
+            studentUniqueId: true,
+            rosterDetails: true,
+            studentMatchSuggestion: { select: { rosterDetails: true } },
+          },
+        },
+      },
+    });
+    const students = [];
+    for (const { correlationId, studentMatchDecision: decision } of sendRunDecisions) {
+      // A match has exactly one basis (037's check): a suggestion, or a
+      // search with its own roster details.
+      const rosterDetails =
+        decision.studentMatchSuggestion?.rosterDetails ?? decision.rosterDetails;
+      // Narrows rosterDetails for isInJobYear. Submit has already refused any
+      // match without valid school years.
+      if (!hasSchoolYears(rosterDetails)) {
+        throw new Error(`Send run ${runId} has a decision with missing or malformed school_years`);
+      }
+      students.push({
+        correlationId,
+        // Submit records only matches, and every match has an answer (037's check).
+        studentUniqueId: decision.studentUniqueId!,
+        isCrossYear: !isInJobYear(rosterDetails, endYear),
+      });
+    }
+    return students;
+  }
+
+  /** A fuzzy job's students and send runs so far, for the run_complete event. */
+  private async fuzzyJobProgress(job: {
+    id: number;
+    template: { reportResources?: string[] | null };
+  }) {
+    const students =
+      (await this.studentMatchReviewService.getStudentMatchCounts([job.id])).get(job.id) ??
+      noStudentsToMatch;
+    const sendRuns = await this.prisma.run.findMany({
+      where: { jobId: job.id, kind: 'send' },
+      orderBy: { id: 'asc' },
+      select: {
+        id: true,
+        status: true,
+        summary: true,
+        createdOn: true,
+        _count: { select: { sendRunDecision: true } },
+      },
+    });
+    return {
+      outstanding: outstandingStudents(students),
+      students,
+      sendRuns: sendRuns.map((sendRun) => ({
+        runId: sendRun.id,
+        status: sendRun.status,
+        students: sendRun._count.sendRunDecision,
+        resourceErrors: formatResourceErrors(
+          getResourceErrors(sendRun.summary, job.template.reportResources)
+        ),
+        createdOn: sendRun.createdOn.toISOString(),
+      })),
+    };
+  }
+
+  /** Completes a run on its `done`, with the status the Executor reported. */
+  async completeRun(
+    runId: Run['id'],
+    reportedStatus: string,
+    prisma: PrismaClient
+  ): Promise<{ status: 'SUCCESS' } | { status: 'ERROR'; code: 'run_already_complete' }> {
     // TODO: probably belongs in earthbeam-run.service.ts ?
-    const run = await prisma.run.update({
+    const completed = await prisma.$transaction(async (tx) => {
+      // `success` and `error` are final, and resending a failed send run's
+      // students relies on it, so a later `done` is refused.
+      const advanced = await advanceRunStatus(
+        tx,
+        runId,
+        ['new', 'running'],
+        reportedStatus === 'success' ? 'success' : 'error'
+      );
+      if (!advanced) {
+        return false;
+      }
+      // With the status, before anything below can fail: the job page polls
+      // until it sees the run's `done` update, and a retried `done` would be
+      // refused.
+      await tx.runUpdate.create({ data: { runId, action: 'done', status: reportedStatus } });
+      return true;
+    });
+    if (!completed) {
+      return { status: 'ERROR', code: 'run_already_complete' };
+    }
+    const run = await prisma.run.findUniqueOrThrow({
       where: { id: runId },
-      data: { status },
       include: {
         job: { include: { files: true, odsConfig: { include: { activeConnection: true } } } },
         runError: true,
@@ -228,17 +352,26 @@ export class EarthbeamApiService {
       },
     });
 
-    // Save output files
-    const basePath = `${run.job.fileBasePath}/output/`;
-    const outputFiles = await this.fileService.listFilesAtPath(basePath);
-    if (outputFiles.length > 0) {
-      await prisma.runOutputFile.createMany({
-        data: outputFiles.map((file) => ({
-          runId: run.id,
-          name: file.name,
-          path: file.key,
-        })),
-      });
+    // A full run records the two output files the app reads by name; the job
+    // page lists the output directory live, so nothing else needs a row. A send
+    // run records none: the files directly under output/ are the full run's, and
+    // its own go under send_run_{runId}/.
+    if (run.kind === 'full') {
+      const bucket = this.configService.s3Bucket();
+      const outputDirectory = `${run.job.fileBasePath}/output`;
+      const expectedFiles = [UNMATCHED_STUDENTS_FILE_NAME, AUTO_MATCHES_FILE_NAME].map((name) => ({
+        name,
+        path: `${outputDirectory}/${name}`,
+      }));
+      const exists = await Promise.all(
+        expectedFiles.map((file) => this.fileService.doesFileExist(file.path, bucket))
+      );
+      const writtenFiles = expectedFiles.filter((_file, i) => exists[i]);
+      if (writtenFiles.length > 0) {
+        await prisma.runOutputFile.createMany({
+          data: writtenFiles.map((file) => ({ runId: run.id, ...file })),
+        });
+      }
     }
 
     try {
@@ -266,22 +399,41 @@ export class EarthbeamApiService {
       const unmatchedStudentsInfo = run.unmatchedStudentsInfo;
       const resourceErrors = getResourceErrors(run.summary, run.job.template.reportResources);
       const hasResourceErrors = resourceErrors.length > 0;
-      const resourceErrorString = hasResourceErrors
-        ? resourceErrors.map((e) => `${e.resource} (${e.failed}/${e.total})`).join(',')
-        : '';
+      const resourceErrorString = formatResourceErrors(resourceErrors);
 
       const odsUrl = run.job.odsConfig?.activeConnection?.host;
       const assessmentType = run.job.name;
       const assessmentFiles = run.job.files.map((file) => file.nameFromUser);
       const tenantCode = run.job.tenantCode;
       const partnerId = run.job.partnerId;
-      const unmatchedStudentCount = unmatchedStudentsInfo?.count ?? 0;
+      // Until the full run succeeds, the job has no students to review. A send
+      // run exists only once it has.
+      const jobProgress =
+        run.job.idMatchingMode === 'fuzzy' && (run.kind === 'send' || run.status === 'success')
+          ? await this.fuzzyJobProgress(run.job)
+          : undefined;
+      // A send run is judged only on itself.
+      const unmatchedStudentCount =
+        run.kind === 'send'
+          ? 0
+          : jobProgress
+          ? jobProgress.outstanding
+          : unmatchedStudentsInfo?.count ?? 0;
+      const sendRunStudentCount =
+        jobProgress?.sendRuns.find(({ runId }) => runId === run.id)?.students ?? 0;
       const unmatchedStudentsMessage =
-        unmatchedStudentCount === 0 ? '' : `${unmatchedStudentCount} unmatched`;
-      const errorCode = run.status !== 'success' ? run.runError?.[0].code : null;
+        run.kind === 'send'
+          ? `${sendRunStudentCount} ${sendRunStudentCount === 1 ? 'student' : 'students'}`
+          : unmatchedStudentCount === 0
+          ? ''
+          : `${unmatchedStudentCount} ${jobProgress ? 'to review' : 'unmatched'}`;
+      const errorCode = run.status !== 'success' ? run.runError?.[0]?.code : null;
       const errorString = errorCode ? `ERROR: ${errorCode}` : '';
 
-      const summaryString = `${assessmentType} (${assessmentFiles.join(
+      // A send run delivers only some of the job's students, so its summary
+      // says what kind of run it is.
+      const runPrefix = run.kind === 'send' ? 'send run: ' : '';
+      const summaryString = `${runPrefix}${assessmentType} (${assessmentFiles.join(
         ', '
       )}) ${errorString} ${resourceErrorString} ${unmatchedStudentsMessage} (${partnerId}/${tenantCode}) jobId ${
         run.job.id
@@ -290,6 +442,8 @@ export class EarthbeamApiService {
       await this.eventEmitter.emit('run_complete', {
         summary: summaryString,
         runId: run.id,
+        runType: run.kind,
+        idMatchingMode: run.job.idMatchingMode,
         jobId: run.job.id,
         status: run.status,
         completedWithErrors:
@@ -331,11 +485,17 @@ export class EarthbeamApiService {
           createdOn: run.createdOn.toISOString(),
           completedOn: run.modifiedOn.toISOString(),
         },
+        ...(jobProgress ? { jobProgress } : {}),
       });
     } catch (error) {
       this.logger.error(`Error emitting event: ${error} for run ${run.id}`);
     }
+    return { status: 'SUCCESS' };
   }
+}
+
+function formatResourceErrors(errors: { resource: string; failed: number; total: number }[]) {
+  return errors.map((e) => `${e.resource} (${e.failed} of ${e.total} failed)`).join(', ');
 }
 
 function formatCustomDescriptorMappings(

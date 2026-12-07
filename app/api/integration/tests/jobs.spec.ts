@@ -19,16 +19,29 @@ import { allBundles, bundleA, bundleX } from '../fixtures/em-bundle-fixtures';
 import { makePostJobDto } from '../factories/job-input-factory';
 import { makeJobTemplate } from '../factories/job-template-factory';
 import { EarthbeamBundlesService } from 'api/src/earthbeam/earthbeam-bundles.service';
-import { GetJobDto, PostJobDto, toGetJobDto } from 'models/src/dtos/job.dto';
+import {
+  AUTO_MATCHES_FILE_NAME,
+  GetJobDto,
+  PostJobDto,
+  toGetJobDto,
+} from 'models/src/dtos/job.dto';
+import { withoutPrivilege } from '../helpers/without-privilege';
 import { FileService } from 'api/src/files/file.service';
 import { JobLogsService } from 'api/src/jobs/job-logs.service';
+import { ExecutorAwsService } from 'api/src/earthbeam/executor/executor.aws.service';
+import { noStudentsToMatch } from 'api/src/jobs/student-match-review.service';
 import { seedJob } from '../factories/job-factory';
 import { plainToInstance } from 'class-transformer';
-import { Job, JobNote } from '@prisma/client';
+import { sortBy } from 'lodash';
+import { IdMatchingMode, Job, JobNote, RunKind, RunStatus } from '@prisma/client';
 import { idpA } from '../fixtures/context-fixtures/idp-fixtures';
+import { schoolYear2425 } from '../fixtures/context-fixtures/school-year-fixtures';
 import { partnerA } from '../fixtures/context-fixtures/partner-fixtures';
 import { authHelper } from '../helpers/oidc/auth-flow';
 import { NOTE_CHAR_LIMIT } from 'models/src/constants';
+import { resetFileServiceMock } from '../helpers/mocks/file-service.mock';
+import { holdJobRow } from '../helpers/db/hold-job-row';
+import { waitUntilBlockedBy } from '../helpers/db/wait-until-blocked-by';
 
 type SeededJob = Awaited<ReturnType<typeof seedJob>>;
 
@@ -82,9 +95,7 @@ describe('GET /jobs', () => {
         tenant: tenantA,
       });
 
-      const res = await request(app.getHttpServer())
-        .get(endpoint)
-        .set('Cookie', [sessionA.cookie]);
+      const res = await request(app.getHttpServer()).get(endpoint).set('Cookie', [sessionA.cookie]);
 
       const dto = res.body.find((j: GetJobDto) => j.id === noOdsJob.id);
       expect(dto).toBeDefined();
@@ -182,7 +193,7 @@ describe('GET /jobs', () => {
 describe('GET /jobs/:id', () => {
   let endpointA: string;
   let endpointB: string;
-  let jobA: Job;
+  let jobA: SeededJob;
   let jobB: Job;
   let jobDGlobal: Job;
   let jobEGlobal: Job;
@@ -231,6 +242,77 @@ describe('GET /jobs/:id', () => {
       const resA = await request(app.getHttpServer()).get(endpointA).set('Cookie', [cookieA]);
       expect(resA.status).toBe(200);
       expect(resA.body.id).toEqual(jobA.id);
+      expect(resA.body.schoolYear).toEqual(schoolYear2425);
+    });
+
+    // The frontend picks the full run by its kind, to compute the job's status,
+    // and reads each run's summary.
+    it('returns each run’s kind and summary', async () => {
+      // Only a fuzzy job has send runs, and only after a successful full run.
+      const job = await seedJob({
+        odsConfig: odsConfigA2425,
+        bundle: bundleA,
+        tenant: tenantA,
+        idMatchingMode: 'fuzzy',
+        runStatus: 'success',
+      });
+      const summary = {
+        studentAssessments: { records_processed: 4, records_skipped: 0, records_failed: 1 },
+      };
+      const sendRun = await prisma.run.create({
+        data: { jobId: job.id, kind: 'send', status: 'error', summary },
+      });
+
+      const res = await request(app.getHttpServer())
+        .get(`/jobs/${job.id}`)
+        .set('Cookie', [cookieA]);
+
+      const runs = res.body.runs.map(
+        ({ id, kind, summary }: { id: number; kind: RunKind; summary: unknown }) => ({
+          id,
+          kind,
+          summary,
+        })
+      );
+      expect(sortBy(runs, 'id')).toEqual([
+        { id: job.runs[0].id, kind: 'full', summary: null },
+        { id: sendRun.id, kind: 'send', summary },
+      ]);
+    });
+
+    it('says whether the job has an auto-matches file', async () => {
+      const [withFile, withOtherFile] = await Promise.all(
+        [AUTO_MATCHES_FILE_NAME, 'summary.csv'].map(async (name) => {
+          const job = await seedJob({
+            odsConfig: odsConfigA2425,
+            bundle: bundleA,
+            tenant: tenantA,
+            idMatchingMode: 'fuzzy',
+            runStatus: 'success',
+          });
+          await prisma.runOutputFile.create({
+            data: { runId: job.runs[0].id, name, path: `output/${job.id}/${name}` },
+          });
+          return job;
+        })
+      );
+
+      const [resWith, resOther] = await Promise.all(
+        [withFile, withOtherFile].map((job) =>
+          request(app.getHttpServer()).get(`/jobs/${job.id}`).set('Cookie', [cookieA])
+        )
+      );
+
+      // Read as the frontend reads it, which re-runs the DTO's transforms.
+      expect(plainToInstance(GetJobDto, resWith.body).hasAutoMatches).toBe(true);
+      expect(plainToInstance(GetJobDto, resOther.body).hasAutoMatches).toBe(false);
+
+      // The list says the same, rather than false for every run.
+      const resList = await request(app.getHttpServer()).get('/jobs').set('Cookie', [cookieA]);
+      const listed = plainToInstance(GetJobDto, resList.body as object[]);
+      const hasAutoMatches = (id: number) => listed.find((job) => job.id === id)?.hasAutoMatches;
+      expect(hasAutoMatches(withFile.id)).toBe(true);
+      expect(hasAutoMatches(withOtherFile.id)).toBe(false);
     });
 
     it('should say whether the latest run recorded its executor task, without exposing it', async () => {
@@ -247,7 +329,7 @@ describe('GET /jobs/:id', () => {
       expect(after.body.runs[0].hasEcsTask).toBe(true);
       expect(JSON.stringify(after.body)).not.toContain(ecsTaskArn);
       // The browser re-runs the DTO's transform on the response, which no longer has the ARN
-      expect(plainToInstance(GetJobDto, after.body).lastRun?.hasEcsTask).toBe(true);
+      expect(plainToInstance(GetJobDto, after.body).fullRun?.hasEcsTask).toBe(true);
     });
 
     it('shows failed resources the bundle reports on as complete with errors', async () => {
@@ -270,7 +352,42 @@ describe('GET /jobs/:id', () => {
       expect(job.status).toBe('complete with errors');
     });
 
-    it('has no resource summaries when the last run has no summary', async () => {
+    it('shows a reported resource with nothing sent as complete with errors', async () => {
+      await prisma.run.updateMany({
+        where: { jobId: jobA.id },
+        data: {
+          status: 'success',
+          summary: {
+            studentAssessments: { records_processed: 0, records_failed: 0 },
+            students: { records_processed: 5, records_failed: 0 },
+          },
+        },
+      });
+
+      const res = await request(app.getHttpServer()).get(endpointA).set('Cookie', [cookieA]);
+      const job = plainToInstance(GetJobDto, res.body);
+
+      expect(job.resourceErrors.map(({ resource }) => resource)).toEqual(['studentAssessments']);
+      expect(job.status).toBe('complete with errors');
+    });
+
+    it('shows a reported resource with records sent and none failed as success', async () => {
+      await prisma.run.updateMany({
+        where: { jobId: jobA.id },
+        data: {
+          status: 'success',
+          summary: { studentAssessments: { records_processed: 3, records_failed: 0 } },
+        },
+      });
+
+      const res = await request(app.getHttpServer()).get(endpointA).set('Cookie', [cookieA]);
+      const job = plainToInstance(GetJobDto, res.body);
+
+      expect(job.resourceErrors).toEqual([]);
+      expect(job.status).toBe('success');
+    });
+
+    it('has no resource summaries when its run has no summary', async () => {
       const res = await request(app.getHttpServer()).get(endpointA).set('Cookie', [cookieA]);
       const job = plainToInstance(GetJobDto, res.body);
 
@@ -391,28 +508,37 @@ describe('GET /jobs/:id/output-files', () => {
   let jobA: SeededJob;
   let jobB: SeededJob;
   let jobEGlobal: SeededJob;
+  let listFilesAtPath: jest.Mock;
 
   beforeEach(async () => {
+    resetFileServiceMock(app.get(FileService));
+    listFilesAtPath = app.get(FileService).listFilesAtPath as jest.Mock;
     [jobA, jobB, jobEGlobal] = await Promise.all([
       seedJob({
         odsConfig: odsConfigA2425,
         bundle: bundleA,
         tenant: tenantA,
-        outputFiles: true,
       }),
       seedJob({
         odsConfig: odsConfigB2526,
         bundle: bundleA,
         tenant: tenantB,
-        outputFiles: true,
       }),
       seedJob({
         odsConfig: odsConfigA2425, // same partner as tenantA/tenantB is fine
         bundle: bundleA,
         tenant: tenantEGlobal,
-        outputFiles: true,
       }),
     ]);
+
+    // A row for a name the listings below never return: the route lists S3, not rows
+    await prisma.runOutputFile.create({
+      data: {
+        runId: jobA.runs![0].id,
+        name: 'stale.csv',
+        path: `${jobA.fileBasePath}/output/stale.csv`,
+      },
+    });
   });
 
   it('should reject unauthenticated requests', async () => {
@@ -430,14 +556,25 @@ describe('GET /jobs/:id/output-files', () => {
       nonSupportCookieA = (await authHelper.login(idpA, userA, tenantA, USER_ROLE)).cookies;
     });
 
-    it('should return the output files for a job owned by the tenant, for a SupportUser', async () => {
-      const res = await request(app.getHttpServer()).get(endpoint(jobA.id)).set('Cookie', [cookieA]);
-      expect(res.status).toBe(200);
+    it('should return the files S3 lists in the job output directory, including a send run folder, not the run_output_file rows', async () => {
+      listFilesAtPath.mockResolvedValueOnce([
+        { key: `${jobA.fileBasePath}/output/auto_matches.csv`, name: 'auto_matches.csv' },
+        {
+          key: `${jobA.fileBasePath}/output/send_run_12/lightbeam_results.json`,
+          name: 'send_run_12/lightbeam_results.json',
+        },
+      ]);
 
-      const expectedFiles = await prisma.runOutputFile.findMany({ where: { run: { jobId: jobA.id } } });
-      expect(res.body.map((f: { name: string }) => f.name)).toEqual(
-        expect.arrayContaining(expectedFiles.map((f) => f.name))
-      );
+      const res = await request(app.getHttpServer())
+        .get(endpoint(jobA.id))
+        .set('Cookie', [cookieA]);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual([
+        { name: 'auto_matches.csv' },
+        { name: 'send_run_12/lightbeam_results.json' },
+      ]);
+      expect(listFilesAtPath).toHaveBeenCalledWith(`${jobA.fileBasePath}/output/`);
     });
 
     it('should reject requests from a user without the SupportUser role, even for their own tenant', async () => {
@@ -448,8 +585,12 @@ describe('GET /jobs/:id/output-files', () => {
     });
 
     it('should reject requests for jobs that are not associated with the tenant', async () => {
-      const resA = await request(app.getHttpServer()).get(endpoint(jobA.id)).set('Cookie', [cookieB]);
-      const resB = await request(app.getHttpServer()).get(endpoint(jobB.id)).set('Cookie', [cookieA]);
+      const resA = await request(app.getHttpServer())
+        .get(endpoint(jobA.id))
+        .set('Cookie', [cookieB]);
+      const resB = await request(app.getHttpServer())
+        .get(endpoint(jobB.id))
+        .set('Cookie', [cookieA]);
       expect(resA.status).toBe(403);
       expect(resB.status).toBe(403);
     });
@@ -507,14 +648,14 @@ describe('GET /jobs/:id/output-files', () => {
 
       it('should return the output files for a job owned by a different tenant when the user is a SupportUser logged into a global tenant in the same partner', async () => {
         const cookie = (await authHelper.login(idpA, userA, tenantDGlobal, SUPPORT_ROLES)).cookies;
+        listFilesAtPath.mockResolvedValueOnce([]);
 
-        const res = await request(app.getHttpServer()).get(endpoint(jobB.id)).set('Cookie', [cookie]);
+        const res = await request(app.getHttpServer())
+          .get(endpoint(jobB.id))
+          .set('Cookie', [cookie]);
 
         expect(res.status).toBe(200);
-        const expectedFiles = await prisma.runOutputFile.findMany({ where: { run: { jobId: jobB.id } } });
-        expect(res.body.map((f: { name: string }) => f.name)).toEqual(
-          expect.arrayContaining(expectedFiles.map((f) => f.name))
-        );
+        expect(listFilesAtPath).toHaveBeenCalledWith(`${jobB.fileBasePath}/output/`);
       });
     });
   });
@@ -650,6 +791,7 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
     await prisma.run.create({
       data: {
         jobId: jobA.id,
+        kind: 'full',
         status: 'success',
         ecsTaskArn: 'arn:aws:ecs:us-east-2:123456789012:task/test-cluster/later-run',
         taskSize: 'medium',
@@ -689,12 +831,16 @@ describe('GET /jobs/:id/output-files/*', () => {
   const USER_ROLE = 'runway.test.user';
   const SUPPORT_ROLES = ['runway.test.user', 'runway.test.supportuser'];
   const OTHER_FILE_NAME = 'summary.csv';
-  const unmatchedEndpoint = (id: number) => `/jobs/${id}/output-files/input_no_student_id_match.csv`;
-  const otherFileEndpoint = (id: number, fileName: string) => `/jobs/${id}/output-files/${fileName}`;
+  const unmatchedEndpoint = (id: number) =>
+    `/jobs/${id}/output-files/input_no_student_id_match.csv`;
+  const otherFileEndpoint = (id: number, fileName: string) =>
+    `/jobs/${id}/output-files/${fileName}`;
 
   // jobA belongs to tenantA, jobB to tenantB -- both non-global children of tenantDGlobal
   let jobA: SeededJob;
   let jobB: SeededJob;
+  let listFilesAtPath: jest.Mock;
+  let getPresignedDownloadUrl: jest.Mock;
 
   beforeEach(async () => {
     [jobA, jobB] = await Promise.all([
@@ -702,28 +848,27 @@ describe('GET /jobs/:id/output-files/*', () => {
       seedJob({ odsConfig: odsConfigB2526, bundle: bundleA, tenant: tenantB }),
     ]);
 
+    // The generic route ignores these rows, so the summary row must not make summary.csv downloadable
     await Promise.all(
-      [jobA, jobB].flatMap((job) => {
-        const runId = job.runs![0].id;
-        return [
+      [jobA, jobB].flatMap((job) =>
+        ['input_no_student_id_match.csv', OTHER_FILE_NAME].map((name) =>
           prisma.runOutputFile.create({
-            data: {
-              runId,
-              name: 'input_no_student_id_match.csv',
-              path: `output/${job.id}/input_no_student_id_match.csv`,
-            },
-          }),
-          prisma.runOutputFile.create({
-            data: { runId, name: OTHER_FILE_NAME, path: `output/${job.id}/${OTHER_FILE_NAME}` },
-          }),
-        ];
-      })
+            data: { runId: job.runs![0].id, name, path: `output/${job.id}/${name}` },
+          })
+        )
+      )
     );
+
+    resetFileServiceMock(app.get(FileService));
+    listFilesAtPath = app.get(FileService).listFilesAtPath as jest.Mock;
+    getPresignedDownloadUrl = app.get(FileService).getPresignedDownloadUrl as jest.Mock;
   });
 
   it('should reject unauthenticated requests', async () => {
     const resUnmatched = await request(app.getHttpServer()).get(unmatchedEndpoint(jobA.id));
-    const resOther = await request(app.getHttpServer()).get(otherFileEndpoint(jobA.id, OTHER_FILE_NAME));
+    const resOther = await request(app.getHttpServer()).get(
+      otherFileEndpoint(jobA.id, OTHER_FILE_NAME)
+    );
     expect(resUnmatched.status).toBe(401);
     expect(resOther.status).toBe(401);
   });
@@ -735,7 +880,9 @@ describe('GET /jobs/:id/output-files/*', () => {
         .get(unmatchedEndpoint(jobA.id))
         .set('Cookie', [cookie]);
       expect(res.status).toBe(200);
-      expect(res.text).toBe(`s3-test-download-url://output/${jobA.id}/input_no_student_id_match.csv`);
+      expect(res.text).toBe(
+        `s3-test-download-url://output/${jobA.id}/input_no_student_id_match.csv`
+      );
     });
 
     it('is not downloadable by a User logged into a global tenant for a job in a child tenant', async () => {
@@ -752,7 +899,169 @@ describe('GET /jobs/:id/output-files/*', () => {
         .get(unmatchedEndpoint(jobB.id))
         .set('Cookie', [cookie]);
       expect(res.status).toBe(200);
-      expect(res.text).toBe(`s3-test-download-url://output/${jobB.id}/input_no_student_id_match.csv`);
+      expect(res.text).toBe(
+        `s3-test-download-url://output/${jobB.id}/input_no_student_id_match.csv`
+      );
+    });
+
+    describe('with no run_output_file row, for a file the listing holds', () => {
+      it('is downloadable from the listing by a SupportUser in their login tenant', async () => {
+        const job = await seedJob({ odsConfig: odsConfigA2425, bundle: bundleA, tenant: tenantA });
+        const key = `${job.fileBasePath}/output/input_no_student_id_match.csv`;
+        listFilesAtPath.mockResolvedValueOnce([{ key, name: 'input_no_student_id_match.csv' }]);
+        const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+
+        const res = await request(app.getHttpServer())
+          .get(unmatchedEndpoint(job.id))
+          .set('Cookie', [cookie]);
+
+        expect(res.status).toBe(200);
+        expect(res.text).toBe(`s3-test-download-url://${key}`);
+        expect(listFilesAtPath).toHaveBeenCalledWith(`${job.fileBasePath}/output/`);
+      });
+
+      // The fallback's privilege rules are shared with the auto-matches route and
+      // tested there; this route reaches every role, so it keeps the User case
+      it('is a 404 for a User without job.output-files.read', async () => {
+        const job = await seedJob({ odsConfig: odsConfigA2425, bundle: bundleA, tenant: tenantA });
+        const key = `${job.fileBasePath}/output/input_no_student_id_match.csv`;
+        listFilesAtPath.mockResolvedValue([{ key, name: 'input_no_student_id_match.csv' }]);
+        const cookie = (await authHelper.login(idpA, userA, tenantA, USER_ROLE)).cookies;
+
+        const res = await request(app.getHttpServer())
+          .get(unmatchedEndpoint(job.id))
+          .set('Cookie', [cookie]);
+
+        expect(res.status).toBe(404);
+      });
+    });
+  });
+
+  describe('the auto-matches file', () => {
+    const autoMatchesEndpoint = (id: number) =>
+      `/jobs/${id}/output-files/${AUTO_MATCHES_FILE_NAME}`;
+
+    beforeEach(async () => {
+      await Promise.all(
+        [jobA, jobB].map((job) =>
+          prisma.runOutputFile.create({
+            data: {
+              runId: job.runs[0].id,
+              name: AUTO_MATCHES_FILE_NAME,
+              path: `output/${job.id}/${AUTO_MATCHES_FILE_NAME}`,
+            },
+          })
+        )
+      );
+    });
+
+    it('is downloadable by a User in their login tenant', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantA, USER_ROLE)).cookies;
+      const res = await request(app.getHttpServer())
+        .get(autoMatchesEndpoint(jobA.id))
+        .set('Cookie', [cookie]);
+      expect(res.status).toBe(200);
+      expect(res.text).toBe(`s3-test-download-url://output/${jobA.id}/${AUTO_MATCHES_FILE_NAME}`);
+    });
+
+    it('is not downloadable without job.match-results.read', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+      const res = await withoutPrivilege('job.match-results.read', () =>
+        request(app.getHttpServer()).get(autoMatchesEndpoint(jobA.id)).set('Cookie', [cookie])
+      );
+      expect(res.status).toBe(403);
+    });
+
+    it('is not downloadable by a User logged into a global tenant for a job in a child tenant', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantDGlobal, USER_ROLE)).cookies;
+      const res = await request(app.getHttpServer())
+        .get(autoMatchesEndpoint(jobB.id))
+        .set('Cookie', [cookie]);
+      expect(res.status).toBe(403);
+    });
+
+    it('is downloadable by a SupportUser logged into a global tenant for a job in a child tenant', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantDGlobal, SUPPORT_ROLES)).cookies;
+      const res = await request(app.getHttpServer())
+        .get(autoMatchesEndpoint(jobB.id))
+        .set('Cookie', [cookie]);
+      expect(res.status).toBe(200);
+      expect(res.text).toBe(`s3-test-download-url://output/${jobB.id}/${AUTO_MATCHES_FILE_NAME}`);
+    });
+
+    it('is not downloadable across tenants without job.metatenant.match-results.read', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantDGlobal, SUPPORT_ROLES)).cookies;
+      const res = await withoutPrivilege('job.metatenant.match-results.read', () =>
+        request(app.getHttpServer()).get(autoMatchesEndpoint(jobB.id)).set('Cookie', [cookie])
+      );
+      expect(res.status).toBe(403);
+    });
+
+    it('is a 404 when the job’s run recorded no auto-matches file', async () => {
+      const job = await seedJob({ odsConfig: odsConfigA2425, bundle: bundleA, tenant: tenantA });
+      const cookie = (await authHelper.login(idpA, userA, tenantA, USER_ROLE)).cookies;
+      const res = await request(app.getHttpServer())
+        .get(autoMatchesEndpoint(job.id))
+        .set('Cookie', [cookie]);
+      expect(res.status).toBe(404);
+    });
+
+    // Such as a background-mode job's file, written after `done`
+    describe('with no run_output_file row, for a file the listing holds', () => {
+      it('is downloadable from the listing in their login tenant by a SupportUser without job.metatenant.output-files.read', async () => {
+        const job = await seedJob({ odsConfig: odsConfigA2425, bundle: bundleA, tenant: tenantA });
+        const key = `${job.fileBasePath}/output/${AUTO_MATCHES_FILE_NAME}`;
+        listFilesAtPath.mockResolvedValueOnce([{ key, name: AUTO_MATCHES_FILE_NAME }]);
+        const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+
+        const res = await withoutPrivilege('job.metatenant.output-files.read', () =>
+          request(app.getHttpServer()).get(autoMatchesEndpoint(job.id)).set('Cookie', [cookie])
+        );
+
+        expect(res.status).toBe(200);
+        expect(res.text).toBe(`s3-test-download-url://${key}`);
+        expect(listFilesAtPath).toHaveBeenCalledWith(`${job.fileBasePath}/output/`);
+      });
+
+      it('is downloadable from the listing by a SupportUser logged into a global tenant for a job in a child tenant', async () => {
+        const job = await seedJob({ odsConfig: odsConfigB2526, bundle: bundleA, tenant: tenantB });
+        const key = `${job.fileBasePath}/output/${AUTO_MATCHES_FILE_NAME}`;
+        listFilesAtPath.mockResolvedValueOnce([{ key, name: AUTO_MATCHES_FILE_NAME }]);
+        const cookie = (await authHelper.login(idpA, userA, tenantDGlobal, SUPPORT_ROLES)).cookies;
+
+        const res = await request(app.getHttpServer())
+          .get(autoMatchesEndpoint(job.id))
+          .set('Cookie', [cookie]);
+
+        expect(res.status).toBe(200);
+        expect(res.text).toBe(`s3-test-download-url://${key}`);
+      });
+
+      it('is a 404 for a User without job.output-files.read', async () => {
+        const job = await seedJob({ odsConfig: odsConfigA2425, bundle: bundleA, tenant: tenantA });
+        const key = `${job.fileBasePath}/output/${AUTO_MATCHES_FILE_NAME}`;
+        listFilesAtPath.mockResolvedValue([{ key, name: AUTO_MATCHES_FILE_NAME }]);
+        const cookie = (await authHelper.login(idpA, userA, tenantA, USER_ROLE)).cookies;
+
+        const res = await request(app.getHttpServer())
+          .get(autoMatchesEndpoint(job.id))
+          .set('Cookie', [cookie]);
+
+        expect(res.status).toBe(404);
+      });
+
+      it('is a 404 across tenants without job.metatenant.output-files.read', async () => {
+        const job = await seedJob({ odsConfig: odsConfigB2526, bundle: bundleA, tenant: tenantB });
+        const key = `${job.fileBasePath}/output/${AUTO_MATCHES_FILE_NAME}`;
+        listFilesAtPath.mockResolvedValue([{ key, name: AUTO_MATCHES_FILE_NAME }]);
+        const cookie = (await authHelper.login(idpA, userA, tenantDGlobal, SUPPORT_ROLES)).cookies;
+
+        const res = await withoutPrivilege('job.metatenant.output-files.read', () =>
+          request(app.getHttpServer()).get(autoMatchesEndpoint(job.id)).set('Cookie', [cookie])
+        );
+
+        expect(res.status).toBe(404);
+      });
     });
   });
 
@@ -775,20 +1084,91 @@ describe('GET /jobs/:id/output-files/*', () => {
 
     it('is downloadable by a SupportUser in their login tenant', async () => {
       const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+      const key = `${jobA.fileBasePath}/output/${OTHER_FILE_NAME}`;
+      listFilesAtPath.mockResolvedValueOnce([{ key, name: OTHER_FILE_NAME }]);
+
       const res = await request(app.getHttpServer())
         .get(otherFileEndpoint(jobA.id, OTHER_FILE_NAME))
         .set('Cookie', [cookie]);
+
       expect(res.status).toBe(200);
-      expect(res.text).toBe(`s3-test-download-url://output/${jobA.id}/${OTHER_FILE_NAME}`);
+      expect(res.text).toBe(`s3-test-download-url://${key}`);
+      expect(listFilesAtPath).toHaveBeenCalledWith(`${jobA.fileBasePath}/output/`);
     });
 
     it('is downloadable by a SupportUser logged into a global tenant for a job in a child tenant', async () => {
       const cookie = (await authHelper.login(idpA, userA, tenantDGlobal, SUPPORT_ROLES)).cookies;
+      const key = `${jobB.fileBasePath}/output/${OTHER_FILE_NAME}`;
+      listFilesAtPath.mockResolvedValueOnce([{ key, name: OTHER_FILE_NAME }]);
+
       const res = await request(app.getHttpServer())
         .get(otherFileEndpoint(jobB.id, OTHER_FILE_NAME))
         .set('Cookie', [cookie]);
+
       expect(res.status).toBe(200);
-      expect(res.text).toBe(`s3-test-download-url://output/${jobB.id}/${OTHER_FILE_NAME}`);
+      expect(res.text).toBe(`s3-test-download-url://${key}`);
+    });
+
+    it('is downloadable for a send run file listed in a folder, named URL-encoded as the FE sends it', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+      const name = 'send_run_12/results.jsonl';
+      const key = `${jobA.fileBasePath}/output/${name}`;
+      listFilesAtPath.mockResolvedValueOnce([
+        { key: `${jobA.fileBasePath}/output/${OTHER_FILE_NAME}`, name: OTHER_FILE_NAME },
+        { key, name },
+      ]);
+
+      const res = await request(app.getHttpServer())
+        .get(otherFileEndpoint(jobA.id, encodeURIComponent(name)))
+        .set('Cookie', [cookie]);
+
+      expect(res.status).toBe(200);
+      expect(res.text).toBe(`s3-test-download-url://${key}`);
+      expect(getPresignedDownloadUrl).toHaveBeenCalledWith({
+        fullPath: key,
+        nameForDownload: name,
+      });
+    });
+
+    it('is a 404, presigning nothing, for a name the listing does not hold', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+      listFilesAtPath.mockResolvedValueOnce([
+        { key: `${jobA.fileBasePath}/output/${OTHER_FILE_NAME}`, name: OTHER_FILE_NAME },
+      ]);
+
+      const res = await request(app.getHttpServer())
+        .get(otherFileEndpoint(jobA.id, 'not-listed.csv'))
+        .set('Cookie', [cookie]);
+
+      expect(res.status).toBe(404);
+      expect(getPresignedDownloadUrl).not.toHaveBeenCalled();
+    });
+
+    it('is a 404, presigning nothing, for a name with a run_output_file row that the listing does not hold', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+      listFilesAtPath.mockResolvedValueOnce([]);
+
+      const res = await request(app.getHttpServer())
+        .get(otherFileEndpoint(jobA.id, OTHER_FILE_NAME))
+        .set('Cookie', [cookie]);
+
+      expect(res.status).toBe(404);
+      expect(getPresignedDownloadUrl).not.toHaveBeenCalled();
+    });
+
+    it('is a 404, presigning nothing, for a name that climbs out of the output directory', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+      listFilesAtPath.mockResolvedValueOnce([
+        { key: `${jobA.fileBasePath}/output/${OTHER_FILE_NAME}`, name: OTHER_FILE_NAME },
+      ]);
+      const escapingName = `../${jobB.fileBasePath}/output/${OTHER_FILE_NAME}`;
+
+      const res = await request(app.getHttpServer())
+        .get(otherFileEndpoint(jobA.id, encodeURIComponent(escapingName)))
+        .set('Cookie', [cookie]);
+
+      expect(res.status).toBe(404);
+      expect(getPresignedDownloadUrl).not.toHaveBeenCalled();
     });
   });
 });
@@ -862,27 +1242,40 @@ describe('POST /jobs', () => {
       });
     });
 
-    it("snapshots the partner's matching mode onto the job", async () => {
-      // The seeded partner is id_based, so the fuzzy value asserted below can
-      // only have come from the update. Seed data is refreshed before each
-      // test, so no reset is needed afterwards.
-      const seeded = await prisma.partner.findUniqueOrThrow({ where: { id: partnerA.id } });
-      expect(seeded.idMatchingMode).toBe('id_based');
+    it.each<[IdMatchingMode, boolean, IdMatchingMode]>([
+      ['id_based', true, 'fuzzy'],
+      ['id_based_fuzzy_background', true, 'fuzzy'],
+      ['fuzzy', true, 'fuzzy'],
+      // Not id_based, the column default, so the mode must come from the partner
+      ['id_based_fuzzy_background', false, 'id_based_fuzzy_background'],
+    ])(
+      'under a %s partner, with tenant fuzzy opt-in %s, snapshots %s onto the job',
+      async (partnerMode, fuzzyOptIn, jobMode) => {
+        await prisma.partner.update({
+          where: { id: partnerA.id },
+          data: { idMatchingMode: partnerMode },
+        });
+        // Another tenant's opt-in must not count
+        await prisma.tenantFuzzyOptIn.create({
+          data: { tenantCode: tenantB.code, partnerId: tenantB.partnerId },
+        });
+        // sessionA logged in before this, so the opt-in can't come from the session
+        if (fuzzyOptIn) {
+          await prisma.tenantFuzzyOptIn.create({
+            data: { tenantCode: tenantA.code, partnerId: tenantA.partnerId },
+          });
+        }
 
-      await prisma.partner.update({
-        where: { id: partnerA.id },
-        data: { idMatchingMode: 'fuzzy' },
-      });
+        const res = await request(app.getHttpServer())
+          .post(endpoint)
+          .set('Cookie', [sessionA.cookie])
+          .send(postJobDto);
+        expect(res.status).toBe(201);
 
-      const res = await request(app.getHttpServer())
-        .post(endpoint)
-        .set('Cookie', [sessionA.cookie])
-        .send(postJobDto);
-      expect(res.status).toBe(201);
-
-      const job = await prisma.job.findUnique({ where: { id: res.body.id } });
-      expect(job?.idMatchingMode).toBe('fuzzy');
-    });
+        const job = await prisma.job.findUniqueOrThrow({ where: { id: res.body.id } });
+        expect(job.idMatchingMode).toBe(jobMode);
+      }
+    );
 
     it('should reject requests with an invalid PostJobDto', async () => {
       // confirm class validator is working
@@ -1105,6 +1498,204 @@ describe('POST /jobs', () => {
   });
 });
 
+describe('PUT /jobs/:id/start', () => {
+  const endpoint = (id: number) => `/jobs/${id}/start`;
+  const ecsTaskArn = 'arn:aws:ecs:us-east-1:123456789012:task/cluster/abc123';
+  let executorStart: jest.SpyInstance;
+  let cookieA: string;
+
+  beforeEach(async () => {
+    executorStart = jest
+      .spyOn(ExecutorAwsService.prototype, 'start')
+      .mockResolvedValue({ ecsTaskArn, taskSize: 'medium' });
+    cookieA = (await authHelper.login(idpA, userA, tenantA)).cookies;
+  });
+
+  afterEach(() => {
+    executorStart.mockRestore();
+  });
+
+  it('starts a job with no run, launching one full run', async () => {
+    const job = await seedJob({
+      odsConfig: odsConfigA2425,
+      bundle: bundleA,
+      tenant: tenantA,
+      idMatchingMode: 'fuzzy',
+      runStatus: null,
+    });
+
+    const res = await request(app.getHttpServer()).put(endpoint(job.id)).set('Cookie', [cookieA]);
+
+    expect(res.status).toBe(200);
+    expect(await prisma.run.findMany({ where: { jobId: job.id } })).toEqual([
+      expect.objectContaining({ kind: 'full', status: 'new', ecsTaskArn }),
+    ]);
+    expect(executorStart).toHaveBeenCalledTimes(1);
+  });
+
+  // A job is started once, in every mode.
+  it.each<[IdMatchingMode, string, { kind: RunKind; status: RunStatus }[]]>([
+    ['fuzzy', 'whose full run failed', [{ kind: 'full', status: 'error' }]],
+    ['fuzzy', 'whose full run is running', [{ kind: 'full', status: 'running' }]],
+    [
+      'fuzzy',
+      'with a send run',
+      [
+        { kind: 'full', status: 'success' },
+        { kind: 'send', status: 'success' },
+      ],
+    ],
+    ['id_based', 'whose full run failed', [{ kind: 'full', status: 'error' }]],
+  ])(
+    'refuses a job in %s mode %s, creating and launching no run',
+    async (idMatchingMode, _, runs) => {
+      const job = await seedJob({
+        odsConfig: odsConfigA2425,
+        bundle: bundleA,
+        tenant: tenantA,
+        idMatchingMode,
+        runStatus: null,
+      });
+      await prisma.run.createMany({ data: runs.map((run) => ({ jobId: job.id, ...run })) });
+
+      const res = await request(app.getHttpServer()).put(endpoint(job.id)).set('Cookie', [cookieA]);
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe(`Job already started: ${job.id}`);
+      expect(await prisma.run.count({ where: { jobId: job.id } })).toBe(runs.length);
+      expect(executorStart).not.toHaveBeenCalled();
+    }
+  );
+
+  it('refuses a start that waited at the lock for another start, leaving one run', async () => {
+    const job = await seedJob({
+      odsConfig: odsConfigA2425,
+      bundle: bundleA,
+      tenant: tenantA,
+      runStatus: null,
+    });
+    // Holds the job row as the other start does, until it commits its run.
+    const holder = await holdJobRow(job.id);
+    try {
+      // then() sends the request now, rather than when it's awaited.
+      const pending = request(app.getHttpServer())
+        .put(endpoint(job.id))
+        .set('Cookie', [cookieA])
+        .then((res) => res);
+      await waitUntilBlockedBy(holder.pid);
+      // The request is now queued at startJob's lock (this throws if it
+      // isn't), so it can only see the run below once the holder commits.
+      await holder.client.query(
+        "INSERT INTO public.run (job_id, kind, status) VALUES ($1, 'full', 'new')",
+        [job.id]
+      );
+      await holder.client.query('COMMIT');
+      const res = await pending;
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe(`Job already started: ${job.id}`);
+    } finally {
+      await holder.release();
+    }
+    expect(await prisma.run.count({ where: { jobId: job.id } })).toBe(1);
+    expect(executorStart).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /jobs/:id/status-updates and /errors', () => {
+  let cookie: string;
+
+  beforeEach(async () => {
+    cookie = (await authHelper.login(idpA, userA, tenantA)).cookies;
+  });
+
+  /** The job's status updates' actions and its errors' codes. */
+  const updatesAndErrorsOf = async (jobId: number, userCookie: string) => {
+    const updates = await request(app.getHttpServer())
+      .get(`/jobs/${jobId}/status-updates`)
+      .set('Cookie', [userCookie]);
+    const errors = await request(app.getHttpServer())
+      .get(`/jobs/${jobId}/errors`)
+      .set('Cookie', [userCookie]);
+    return {
+      updates: updates.body.map(({ action }: { action: string }) => action),
+      errors: errors.body.map(({ error }: { error: { code: string } }) => error.code),
+    };
+  };
+
+  it('returns the full run’s, not a later send run’s', async () => {
+    // A send run follows only a successful full run.
+    const job = await seedJob({
+      odsConfig: odsConfigA2425,
+      bundle: bundleA,
+      tenant: tenantA,
+      idMatchingMode: 'fuzzy',
+      runStatus: 'success',
+    });
+    await prisma.runUpdate.create({
+      data: { runId: job.runs[0].id, action: 'done', status: 'success' },
+    });
+    const sendRun = await prisma.run.create({
+      data: { jobId: job.id, kind: 'send', status: 'error' },
+    });
+    await prisma.runUpdate.create({
+      data: { runId: sendRun.id, action: 'lightbeam_send', status: 'failure' },
+    });
+    await prisma.runError.create({ data: { runId: sendRun.id, code: 'lightbeam_send' } });
+
+    expect(await updatesAndErrorsOf(job.id, cookie)).toEqual({ updates: ['done'], errors: [] });
+  });
+
+  // A job is started once, so this guards a state that shouldn't occur.
+  it('reads the latest full run, should a job ever have several', async () => {
+    const job = await seedJob({
+      odsConfig: odsConfigA2425,
+      bundle: bundleA,
+      tenant: tenantA,
+      runStatus: 'success',
+    });
+    await prisma.run.update({
+      where: { id: job.runs[0].id },
+      data: {
+        summary: {
+          studentAssessments: { records_processed: 10, records_skipped: 0, records_failed: 2 },
+        },
+      },
+    });
+    await prisma.runUpdate.create({
+      data: { runId: job.runs[0].id, action: 'earthmover_run', status: 'failure' },
+    });
+    await prisma.runError.create({ data: { runId: job.runs[0].id, code: 'earthmover_run' } });
+    const latest = await prisma.run.create({
+      data: {
+        jobId: job.id,
+        kind: 'full',
+        status: 'success',
+        summary: {
+          studentAssessments: { records_processed: 10, records_skipped: 0, records_failed: 0 },
+        },
+      },
+    });
+    await prisma.runUpdate.create({
+      data: { runId: latest.id, action: 'done', status: 'success' },
+    });
+
+    const read = await request(app.getHttpServer()).get(`/jobs/${job.id}`).set('Cookie', [cookie]);
+    const readJob = plainToInstance(GetJobDto, read.body);
+
+    expect({
+      fullRunId: readJob.fullRun?.id,
+      status: readJob.status,
+      resourceSummaries: readJob.resourceSummaries,
+    }).toEqual({
+      fullRunId: latest.id,
+      status: 'success',
+      resourceSummaries: { studentAssessments: { success: 10, skipped: 0, failed: 0 } },
+    });
+    expect(await updatesAndErrorsOf(job.id, cookie)).toEqual({ updates: ['done'], errors: [] });
+  });
+});
+
 describe('PUT /jobs/:id/resolve', () => {
   const endpoint = (id: number) => `/jobs/${id}/resolve`;
   let jobA: SeededJob;
@@ -1226,7 +1817,7 @@ describe('PUT /jobs/:id/resolve', () => {
           where: { id: jobA.id },
           include: { runs: true, files: true },
         })),
-        studentsToMatchCount: 0,
+        studentMatchCounts: noStudentsToMatch,
       }).status;
       if (!statusBefore) {
         // sanity check
@@ -1252,7 +1843,10 @@ describe('PUT /jobs/:id/resolve', () => {
         include: { runs: { include: { runOutputFile: true } }, files: true },
       });
 
-      const statusAfter = toGetJobDto({ ...revertedJob, studentsToMatchCount: 0 }).status;
+      const statusAfter = toGetJobDto({
+        ...revertedJob,
+        studentMatchCounts: noStudentsToMatch,
+      }).status;
       expect(statusAfter).toBe(statusBefore);
     });
   });

@@ -4,18 +4,103 @@ import { EduSnowflakePoolService } from 'api/src/earthbeam/api/edu-snowflake-poo
 import { AppConfigService } from 'api/src/config/app-config.service';
 import { Readable } from 'node:stream';
 import request from 'supertest';
+import { omit } from 'lodash';
 import { seedJob } from '../factories/job-factory';
 import { bundleA, bundleX } from '../fixtures/em-bundle-fixtures';
 import { odsConfigA2425, odsConfigX2425 } from '../fixtures/context-fixtures/ods-fixture';
 import { tenantA, tenantX } from '../fixtures/context-fixtures/tenant-fixtures';
-import { Run } from '@prisma/client';
+import { Run, RunStatus } from '@prisma/client';
 import { partnerA } from '../fixtures/context-fixtures/partner-fixtures';
 import { EventEmitterLogService, EVENT_EMITTER_SERVICE } from 'api/src/event-emitter/event-emitter.service';
 import { userA } from '../fixtures/user-fixtures';
 import { FileService } from 'api/src/files/file.service';
-import { IdrsCredentialsService } from 'api/src/earthbeam/api/idrs-credentials.service';
+import { stubIdrsConfig } from '../helpers/stub-idrs';
+import { reportMatchResults } from '../helpers/report-match-results';
+import { StudentRosterDetailsJson } from '@edanalytics/models';
+import { noStudentsToMatch } from 'api/src/jobs/student-match-review.service';
+import { resetFileServiceMock } from '../helpers/mocks/file-service.mock';
+import { holdRunRow } from '../helpers/db/hold-job-row';
+import { waitUntilBlockedBy } from '../helpers/db/wait-until-blocked-by';
 
 describe('Earthbeam API', () => {
+  type SavedMatch = {
+    correlationId: string;
+    basis: 'suggestion' | 'search';
+    /** The basis's roster details' school_years, as IDRS returned them. */
+    schoolYears: StudentRosterDetailsJson['school_years'];
+  };
+
+  /**
+   * A fuzzy job whose full run succeeded, with a saved match for each
+   * student: to the one suggestion the full run reported for them, or,
+   * where it reported none, to a student the reviewer found by searching.
+   */
+  const seedMatchedJob = async (matches: SavedMatch[]) => {
+    const job = await seedJob({
+      odsConfig: odsConfigA2425,
+      bundle: bundleA,
+      tenant: tenantA,
+      idMatchingMode: 'fuzzy',
+      runStatus: 'success',
+    });
+    const fullRun = job.runs[0];
+    await reportMatchResults(
+      fullRun.id,
+      matches.map(({ correlationId, basis, schoolYears }) => ({
+        correlation_id: correlationId,
+        candidate: { first_name: 'Ada' },
+        matches:
+          basis === 'suggestion'
+            ? [
+                {
+                  student_unique_id: `SUID-${correlationId}`,
+                  score: 0.9,
+                  school_years: schoolYears,
+                },
+              ]
+            : [],
+      }))
+    );
+    for (const { correlationId, basis, schoolYears } of matches) {
+      const decision = { jobId: job.id, correlationId, seq: 1, kind: 'match' } as const;
+      if (basis === 'suggestion') {
+        const { id: resultId } = await prisma.studentMatchResult.findUniqueOrThrow({
+          where: {
+            jobId_correlationId_runId: { jobId: job.id, correlationId, runId: fullRun.id },
+          },
+        });
+        await prisma.studentMatchDecision.create({
+          data: { ...decision, resultId, ordinal: 0, studentUniqueId: `SUID-${correlationId}` },
+        });
+      } else {
+        await prisma.studentMatchDecision.create({
+          data: {
+            ...decision,
+            studentUniqueId: `SUID-FOUND-${correlationId}`,
+            searchDetails: { first_name: 'Ada' },
+            rosterDetails: { school_years: schoolYears },
+          },
+        });
+      }
+    }
+    return job;
+  };
+
+  /** A send run of these students' saved matches, recorded in the order given. */
+  const seedSendRun = async (
+    jobId: number,
+    correlationIds: string[],
+    { status = 'new', summary }: { status?: RunStatus; summary?: NonNullable<Run['summary']> } = {}
+  ) => {
+    const run = await prisma.run.create({ data: { jobId, kind: 'send', status, summary } });
+    for (const correlationId of correlationIds) {
+      await prisma.sendRunDecision.create({
+        data: { runId: run.id, jobId, correlationId, seq: 1 },
+      });
+    }
+    return run;
+  };
+
   describe('GET /:runId', () => {
     let runA: Run;
     let endpointA: string;
@@ -261,6 +346,149 @@ describe('Earthbeam API', () => {
       });
     });
 
+    describe('run kinds', () => {
+      /** The job's school year, 2024–25, by its end year. */
+      const JOB_YEAR = 2025;
+
+      const payloadOf = async (runId: number) => {
+        const token = await app.get(EarthbeamApiAuthService).createAccessToken({ runId });
+        return request(app.getHttpServer())
+          .get(`/earthbeam/jobs/${runId}`)
+          .set('Authorization', `Bearer ${token}`);
+      };
+
+      const callbackBaseOf = (runId: number) =>
+        `${app.get(AppConfigService).executorCallbackBaseUrl()}/api/earthbeam/jobs/${runId}`;
+
+      /** The callbacks every run gets. */
+      const callbackUrlsOf = (runId: number) => {
+        const base = callbackBaseOf(runId);
+        return {
+          status: `${base}/status`,
+          error: `${base}/error`,
+          summary: `${base}/summary`,
+          unmatchedIds: `${base}/unmatched-ids`,
+          outputFiles: `${base}/output-files`,
+        };
+      };
+
+      it('gives a full run every step’s inputs, marked as a full run', async () => {
+        const job = await seedJob({
+          odsConfig: odsConfigA2425,
+          bundle: bundleA,
+          tenant: tenantA,
+          idMatchingMode: 'fuzzy',
+        });
+        const fullRun = job.runs[0];
+
+        const res = await payloadOf(fullRun.id);
+
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({
+          runType: 'full',
+          appDataBasePath: 's3://test-bucket/test-base-path',
+          inputFiles: { INPUT_FILE: job.files[0].nameInternal },
+          inputParams: {
+            API_YEAR: String(JOB_YEAR),
+            DESCRIPTOR_NAMESPACE: partnerA.descriptorNamespace,
+            FORMAT: 'Standard',
+          },
+          customDescriptorMappings: null,
+          bundle: { path: bundleA.path, branch: 'main' },
+          appUrls: {
+            ...callbackUrlsOf(fullRun.id),
+            identityService: `${callbackBaseOf(fullRun.id)}/identity-service`,
+            studentMatchResults: `${callbackBaseOf(fullRun.id)}/student-match-results`,
+          },
+          crossYearMatchAvailable: false,
+          idMatchingMode: 'fuzzy',
+          sendToOds: true,
+          assessmentDatastore: {
+            apiYear: String(JOB_YEAR),
+            url: '',
+            clientId: 'test',
+            clientSecret: expect.any(String),
+          },
+        });
+      });
+
+      it('gives a send run its job’s inputs, its run id and its decisions’ answers, and no matching callbacks', async () => {
+        const job = await seedMatchedJob([
+          { correlationId: 'corr-1', basis: 'suggestion', schoolYears: [JOB_YEAR] },
+          { correlationId: 'corr-2', basis: 'search', schoolYears: [JOB_YEAR] },
+          { correlationId: 'corr-3', basis: 'suggestion', schoolYears: [JOB_YEAR] },
+        ]);
+        // corr-3 went in an earlier submit's send run. This one's students are
+        // recorded out of correlation-id order.
+        await seedSendRun(job.id, ['corr-3']);
+        const sendRun = await seedSendRun(job.id, ['corr-2', 'corr-1']);
+
+        const full = await payloadOf(job.runs[0].id);
+        const res = await payloadOf(sendRun.id);
+
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({
+          ...omit(full.body, 'runType', 'appUrls'),
+          runType: 'send',
+          appUrls: callbackUrlsOf(sendRun.id),
+          send: {
+            runId: sendRun.id,
+            students: [
+              { correlationId: 'corr-1', studentUniqueId: 'SUID-corr-1', isCrossYear: false },
+              { correlationId: 'corr-2', studentUniqueId: 'SUID-FOUND-corr-2', isCrossYear: false },
+            ],
+          },
+        });
+      });
+
+      it.each([true, false])(
+        'tells a send run which answers are outside the job’s year, from the basis’s school years, with crossYearMatchingEnabled %s',
+        async (crossYearMatchingEnabled) => {
+          await prisma.partner.update({
+            where: { id: partnerA.id },
+            data: { crossYearMatchingEnabled },
+          });
+          const job = await seedMatchedJob([
+            { correlationId: 'corr-1', basis: 'suggestion', schoolYears: [JOB_YEAR - 1, JOB_YEAR] },
+            { correlationId: 'corr-2', basis: 'suggestion', schoolYears: [JOB_YEAR - 1] },
+            { correlationId: 'corr-3', basis: 'search', schoolYears: [JOB_YEAR] },
+            { correlationId: 'corr-4', basis: 'search', schoolYears: [JOB_YEAR + 1] },
+          ]);
+          const sendRun = await seedSendRun(job.id, ['corr-1', 'corr-2', 'corr-3', 'corr-4']);
+
+          const res = await payloadOf(sendRun.id);
+
+          expect(
+            res.body.send.students.map(
+              ({ correlationId, isCrossYear }: Record<string, unknown>) => [
+                correlationId,
+                isCrossYear,
+              ]
+            )
+          ).toEqual([
+            ['corr-1', false],
+            ['corr-2', true],
+            ['corr-3', false],
+            ['corr-4', true],
+          ]);
+        }
+      );
+
+      // Submit refuses such a match, so the test seeds one directly to pin the
+      // backstop.
+      it('fails a send run’s payload when a match’s school years are missing', async () => {
+        const job = await seedMatchedJob([
+          { correlationId: 'corr-1', basis: 'suggestion', schoolYears: undefined },
+        ]);
+        const sendRun = await seedSendRun(job.id, ['corr-1']);
+
+        const res = await payloadOf(sendRun.id);
+
+        expect(res.status).toBe(500);
+        expect(res.body).toEqual({ statusCode: 500, message: 'Internal server error' });
+      });
+    });
+
     // TODO: add tests for things other than descriptor mappings
     describe('Authenticated requests: Descriptor Mappings', () => {
       const testDescriptorTypeA = 'testDescriptorTypeA';
@@ -387,6 +615,61 @@ describe('Earthbeam API', () => {
       });
     });
 
+  });
+
+  describe('GET auth/:runId/init', () => {
+    /** The Executor's init call, with the run's init token. */
+    const init = async (runId: number) => {
+      const token = await app.get(EarthbeamApiAuthService).createInitToken({ runId });
+      return request(app.getHttpServer())
+        .get(`/earthbeam/auth/${runId}/init`)
+        .set('Authorization', `Bearer ${token}`);
+    };
+
+    it('starts a new run', async () => {
+      const job = await seedJob({ odsConfig: odsConfigA2425, bundle: bundleA, tenant: tenantA });
+
+      const res = await init(job.runs[0].id);
+
+      expect(res.status).toBe(200);
+      const run = await prisma.run.findUniqueOrThrow({ where: { id: job.runs[0].id } });
+      expect(run.status).toBe('running');
+    });
+
+    // Its init token has been used, or the run failed to launch.
+    it.each<RunStatus>(['running', 'error'])(
+      'refuses a run that is %s, leaving it as it was',
+      async (runStatus) => {
+        const job = await seedJob({
+          odsConfig: odsConfigA2425,
+          bundle: bundleA,
+          tenant: tenantA,
+          runStatus,
+        });
+
+        const res = await init(job.runs[0].id);
+
+        expect(res.status).toBe(401);
+        const run = await prisma.run.findUniqueOrThrow({ where: { id: job.runs[0].id } });
+        expect(run.status).toBe(runStatus);
+      }
+    );
+
+    // An init token is single-use: of two racing inits, only the first starts the run.
+    it('starts a run once when two inits race', async () => {
+      const job = await seedJob({ odsConfig: odsConfigA2425, bundle: bundleA, tenant: tenantA });
+      const holder = await holdRunRow(job.runs[0].id);
+      try {
+        const pending = [1, 2].map(() => init(job.runs[0].id));
+        await waitUntilBlockedBy(holder.pid, 2);
+        await holder.client.query('ROLLBACK');
+        const responses = await Promise.all(pending);
+
+        expect(responses.map(({ status }) => status).sort()).toEqual([200, 401]);
+      } finally {
+        await holder.release();
+      }
+    });
   });
 
   describe('GET /:runId/roster', () => {
@@ -592,23 +875,11 @@ describe('Earthbeam API', () => {
       runX = jobX.runs[0];
       tokenX = await authService.createAccessToken({ runId: runX.id });
 
-      // Tokens are cached per app instance, and the app is shared across tests.
-      const idrsCredentials = app.get(IdrsCredentialsService);
-      (idrsCredentials as unknown as { cache: Map<string, unknown> }).cache.clear();
-
-      // Stub at the config boundary so the real token service, controller and
-      // error mapping all run; only AWS and the OAuth server are faked.
-      configService = app.get(AppConfigService);
-      jest
-        .spyOn(configService, 'idrsOauthTokenUrl')
-        .mockReturnValue('https://auth.example.test/oauth/token');
-      jest.spyOn(configService, 'idrsUrl').mockReturnValue(idrsBaseUrl);
-      jest
-        .spyOn(configService, 'getIdrsConnectionInfo')
-        .mockImplementation(async (partnerId: string) => ({
-          clientId: `${partnerId}-client`,
-          clientSecret: `${partnerId}-secret`,
-        }));
+      // The real token service, controller and error mapping all run.
+      configService = stubIdrsConfig({
+        idrsUrl: idrsBaseUrl,
+        tokenUrl: 'https://auth.example.test/oauth/token',
+      });
       fetchSpy = jest
         .spyOn(global, 'fetch')
         .mockResolvedValue(
@@ -736,6 +1007,7 @@ describe('Earthbeam API', () => {
     let runA: Run;
     let tokenA: string;
     let endpointA: string;
+    let fileBasePath: string;
 
     beforeEach(async () => {
       const authService = app.get(EarthbeamApiAuthService);
@@ -749,6 +1021,7 @@ describe('Earthbeam API', () => {
       runA = jobA.runs[0];
       tokenA = await authService.createAccessToken({ runId: runA.id });
       endpointA = `/earthbeam/jobs/${runA.id}/status`;
+      fileBasePath = jobA.fileBasePath!;
     });
 
     it('should reject unauthenticated requests', async () => {
@@ -768,40 +1041,172 @@ describe('Earthbeam API', () => {
       beforeEach(async () => {
         eventEmitterMock = jest.spyOn(EventEmitterLogService.prototype, 'emit');
         fileServiceMock = app.get(FileService) as unknown as Record<string, jest.Mock>;
+        resetFileServiceMock(app.get(FileService));
       });
 
       afterEach(() => {
         eventEmitterMock.mockRestore();
+        resetFileServiceMock(app.get(FileService));
       });
 
-      it('should save output files from S3 listing', async () => {
-        fileServiceMock.listFilesAtPath.mockResolvedValueOnce([
-          { key: 'partner/tenant/2025/1/output/results.jsonl', name: 'results.jsonl' },
-          { key: 'partner/tenant/2025/1/output/summary.csv', name: 'summary.csv' },
-        ]);
+      /** Makes exactly the given keys exist in S3, in the app's bucket. */
+      const mockExistingFiles = (keys: string[]) => {
+        const appBucket = app.get(AppConfigService).s3Bucket();
+        fileServiceMock.doesFileExist.mockImplementation(
+          async (key: string, bucket: string) => bucket === appBucket && keys.includes(key)
+        );
+      };
 
-        const res = await request(app.getHttpServer())
-          .post(endpointA)
-          .set('Authorization', `Bearer ${tokenA}`)
+      const postDone = (runId: number, token: string) =>
+        request(app.getHttpServer())
+          .post(`/earthbeam/jobs/${runId}/status`)
+          .set('Authorization', `Bearer ${token}`)
           .send({ action: 'done', status: 'success' });
+
+      it.each([
+        ['both', ['input_no_student_id_match.csv', 'auto_matches.csv']],
+        ['only the unmatched file', ['input_no_student_id_match.csv']],
+        ['only the auto matches file', ['auto_matches.csv']],
+        ['neither', []],
+      ])('records the expected output files a full run wrote: %s', async (_title, writtenNames) => {
+        mockExistingFiles(writtenNames.map((name) => `${fileBasePath}/output/${name}`));
+
+        const res = await postDone(runA.id, tokenA);
         expect(res.status).toBe(201);
 
         const outputFiles = await prisma.runOutputFile.findMany({
           where: { runId: runA.id },
           orderBy: { name: 'asc' },
         });
-        expect(outputFiles).toHaveLength(2);
-        expect(outputFiles[0]).toMatchObject({
-          name: 'results.jsonl',
-          path: 'partner/tenant/2025/1/output/results.jsonl',
+        expect(outputFiles.map(({ name, path }) => ({ name, path }))).toEqual(
+          [...writtenNames].sort().map((name) => ({
+            name,
+            path: `${fileBasePath}/output/${name}`,
+          }))
+        );
+      });
+
+      it('records no output files for a send run, even with the full run files in S3', async () => {
+        mockExistingFiles(
+          ['input_no_student_id_match.csv', 'auto_matches.csv'].map(
+            (name) => `${fileBasePath}/output/${name}`
+          )
+        );
+        const sendRun = await prisma.run.create({
+          data: { jobId: runA.jobId, kind: 'send', status: 'running' },
         });
-        expect(outputFiles[1]).toMatchObject({
-          name: 'summary.csv',
-          path: 'partner/tenant/2025/1/output/summary.csv',
+        const sendToken = await app
+          .get(EarthbeamApiAuthService)
+          .createAccessToken({ runId: sendRun.id });
+
+        const res = await postDone(sendRun.id, sendToken);
+        expect(res.status).toBe(201);
+
+        expect(await prisma.runOutputFile.findMany({ where: { runId: sendRun.id } })).toEqual([]);
+      });
+
+      // The job page polls until the run's `done` update appears, and a retried
+      // `done` is refused once the run is final, so the update must be
+      // recorded with the status, before anything that can fail.
+      it('records a done with its status even when checking for the output files fails', async () => {
+        fileServiceMock.doesFileExist.mockRejectedValue(new Error('S3 is unavailable'));
+
+        const res = await postDone(runA.id, tokenA);
+
+        expect(res.status).toBe(500);
+        expect(await prisma.run.findUniqueOrThrow({ where: { id: runA.id } })).toMatchObject({
+          status: 'success',
         });
+        expect(
+          (await prisma.runUpdate.findMany({ where: { runId: runA.id } })).map(
+            ({ action, status }) => [action, status]
+          )
+        ).toEqual([['done', 'success']]);
+      });
+
+      // A run's `success` or `error` is final. A late `done` that contradicts
+      // it would let a run counted as failed, and so resent, count as
+      // delivered too.
+      it.each([
+        ['failure', 'error', 'success'],
+        ['success', 'success', 'failure'],
+      ])(
+        'refuses a done after done/%s, leaving the run %s, with no event, output file or update',
+        async (first, runStatus, second) => {
+          const done = (status: string) =>
+            request(app.getHttpServer())
+              .post(endpointA)
+              .set('Authorization', `Bearer ${tokenA}`)
+              .send({ action: 'done', status });
+
+          const outputFiles = () => prisma.runOutputFile.count({ where: { runId: runA.id } });
+
+          expect((await done(first)).status).toBe(201);
+          const outputFilesAfterFirst = await outputFiles();
+          const res = await done(second);
+
+          expect(res.status).toBe(409);
+          expect(await prisma.run.findUniqueOrThrow({ where: { id: runA.id } })).toMatchObject({
+            status: runStatus,
+          });
+          // The first done's event only.
+          expect(
+            eventEmitterMock.mock.calls.filter(([name]) => name === 'run_complete')
+          ).toHaveLength(1);
+          expect(await outputFiles()).toBe(outputFilesAfterFirst);
+          expect(
+            (await prisma.runUpdate.findMany({ where: { runId: runA.id } })).map(
+              ({ action, status }) => [action, status]
+            )
+          ).toEqual([['done', first]]);
+        }
+      );
+
+      // Of two racing dones, only the first completes the run, and the second
+      // is refused as if it came later.
+      it('completes a run once when two dones race', async () => {
+        const holder = await holdRunRow(runA.id);
+        try {
+          // then() sends each request now, rather than when it's awaited.
+          const pending = ['success', 'failure'].map((status) =>
+            request(app.getHttpServer())
+              .post(endpointA)
+              .set('Authorization', `Bearer ${tokenA}`)
+              .send({ action: 'done', status })
+              .then((res) => res)
+          );
+          await waitUntilBlockedBy(holder.pid, 2);
+          await holder.client.query('ROLLBACK');
+          const responses = await Promise.all(pending);
+
+          expect(responses.map(({ status }) => status).sort()).toEqual([201, 409]);
+          const updates = await prisma.runUpdate.findMany({ where: { runId: runA.id } });
+          expect(updates.map(({ action }) => action)).toEqual(['done']);
+          // The run took the outcome of the done that was recorded.
+          expect((await prisma.run.findUniqueOrThrow({ where: { id: runA.id } })).status).toBe(
+            updates[0].status === 'success' ? 'success' : 'error'
+          );
+          expect(
+            eventEmitterMock.mock.calls.filter(([name]) => name === 'run_complete')
+          ).toHaveLength(1);
+        } finally {
+          await holder.release();
+        }
       });
 
       describe('Slack Notifiction', () => {
+        /** Posts the run's `done`, and returns the run_complete event it emits. */
+        const done = async (runId: number, status: 'success' | 'failure' = 'success') => {
+          const token = await app.get(EarthbeamApiAuthService).createAccessToken({ runId });
+          const res = await request(app.getHttpServer())
+            .post(`/earthbeam/jobs/${runId}/status`)
+            .set('Authorization', `Bearer ${token}`)
+            .send({ action: 'done', status });
+          expect(res.status).toBe(201);
+          const [, payload] = eventEmitterMock.mock.calls.find(([name]) => name === 'run_complete');
+          return payload;
+        };
+
         it('should send a slack notification when the run is complete', async () => {
           const res = await request(app.getHttpServer())
             .post(endpointA)
@@ -818,6 +1223,215 @@ describe('Earthbeam API', () => {
               status: 'success',
             })
           );
+        });
+
+        // A run can fail without reporting an error, such as when the Executor
+        // dies before it can.
+        it('sends a notification for a failed run with no errors reported', async () => {
+          const res = await request(app.getHttpServer())
+            .post(endpointA)
+            .set('Authorization', `Bearer ${tokenA}`)
+            .send({ action: 'done', status: 'failure' });
+
+          expect(res.status).toBe(201);
+          expect(eventEmitterMock).toHaveBeenCalledWith(
+            'run_complete',
+            expect.objectContaining({ runId: runA.id, status: 'error' })
+          );
+        });
+
+        it('marks a full run’s event with its kind, leaving its summary as it was', async () => {
+          const job = await prisma.job.findUniqueOrThrow({ where: { id: runA.jobId } });
+
+          await request(app.getHttpServer())
+            .post(endpointA)
+            .set('Authorization', `Bearer ${tokenA}`)
+            .send({ action: 'done', status: 'success' });
+
+          const [, payload] = eventEmitterMock.mock.calls.find(([name]) => name === 'run_complete');
+          expect(payload.runType).toBe('full');
+          expect(payload.summary.startsWith(`${job.name} (`)).toBe(true);
+        });
+
+        it('marks a send run’s event with its kind, and says so in its summary', async () => {
+          const sendRun = await prisma.run.create({
+            data: { jobId: runA.jobId, kind: 'send', status: 'running' },
+          });
+          const sendToken = await app
+            .get(EarthbeamApiAuthService)
+            .createAccessToken({ runId: sendRun.id });
+
+          await request(app.getHttpServer())
+            .post(`/earthbeam/jobs/${sendRun.id}/status`)
+            .set('Authorization', `Bearer ${sendToken}`)
+            .send({ action: 'done', status: 'success' });
+
+          const [, payload] = eventEmitterMock.mock.calls.find(([name]) => name === 'run_complete');
+          expect(payload).toMatchObject({ runId: sendRun.id, runType: 'send' });
+          expect(payload.summary).toMatch(/^send run: /);
+        });
+
+        describe('fuzzy jobs', () => {
+          const candidate = (correlationId: string) => ({
+            correlation_id: correlationId,
+            candidate: { first_name: 'Ada' },
+            matches: [],
+          });
+
+          const seedFuzzyJob = () =>
+            seedJob({
+              odsConfig: odsConfigA2425,
+              bundle: bundleA,
+              tenant: tenantA,
+              idMatchingMode: 'fuzzy',
+              runStatus: 'running',
+            });
+
+          /** A fuzzy job with a saved match to a suggestion for each student. */
+          const seedMatched = (correlationIds: string[]) =>
+            seedMatchedJob(
+              correlationIds.map((correlationId) => ({
+                correlationId,
+                basis: 'suggestion',
+                schoolYears: [2025],
+              }))
+            );
+
+          it('is yellow when the full run has students to review, with the job’s progress last', async () => {
+            const job = await seedFuzzyJob();
+            await reportMatchResults(job.runs[0].id, [candidate('corr-1'), candidate('corr-2')]);
+
+            const payload = await done(job.runs[0].id);
+
+            expect(payload).toMatchObject({
+              idMatchingMode: 'fuzzy',
+              completedWithErrors: true,
+              unmatchedStudentsCount: 2,
+              result: { hasUnmatchedStudents: true },
+            });
+            expect(payload.summary).toContain('2 to review');
+            expect(payload.jobProgress).toEqual({
+              outstanding: 2,
+              students: { ...noStudentsToMatch, total: 2, toReview: 2 },
+              sendRuns: [],
+            });
+            expect(Object.keys(payload).at(-1)).toBe('jobProgress');
+          });
+
+          it('is green when the full run reported no students', async () => {
+            const job = await seedFuzzyJob();
+
+            const payload = await done(job.runs[0].id);
+
+            expect(payload.completedWithErrors).toBe(false);
+            expect(payload.unmatchedStudentsCount).toBe(0);
+            expect(payload.jobProgress).toEqual({
+              outstanding: 0,
+              students: noStudentsToMatch,
+              sendRuns: [],
+            });
+          });
+
+          // Its reported students can't be reviewed, so progress would read as
+          // none found.
+          it('leaves out the job’s progress when the full run fails', async () => {
+            const job = await seedFuzzyJob();
+            await reportMatchResults(job.runs[0].id, [candidate('corr-1')]);
+
+            const payload = await done(job.runs[0].id, 'failure');
+
+            expect(payload).not.toHaveProperty('jobProgress');
+          });
+
+          it('judges a send run only on itself, with the job’s progress alongside', async () => {
+            const job = await seedMatched(['corr-1', 'corr-2', 'corr-3']);
+            const earlier = await seedSendRun(job.id, ['corr-1'], { status: 'success' });
+            const current = await seedSendRun(job.id, ['corr-2'], { status: 'running' });
+
+            const payload = await done(current.id);
+
+            expect(payload.completedWithErrors).toBe(false);
+            expect(payload.unmatchedStudentsCount).toBe(0);
+            expect(payload.summary).toContain('1 student ');
+            expect(payload.jobProgress).toEqual({
+              outstanding: 1,
+              students: { ...noStudentsToMatch, total: 3, ready: 1, reprocessed: 2 },
+              sendRuns: [earlier, current].map(({ id, createdOn }) => ({
+                runId: id,
+                status: 'success',
+                students: 1,
+                resourceErrors: '',
+                createdOn: createdOn.toISOString(),
+              })),
+            });
+          });
+
+          it('gives a failed send run its students and the job’s progress', async () => {
+            const job = await seedMatched(['corr-1', 'corr-2']);
+            const current = await seedSendRun(job.id, ['corr-1', 'corr-2'], { status: 'running' });
+
+            const payload = await done(current.id, 'failure');
+
+            expect(payload.summary).toContain('2 students ');
+            expect(payload.jobProgress).toEqual({
+              outstanding: 2,
+              students: { ...noStudentsToMatch, total: 2, runFailed: 2 },
+              sendRuns: [
+                expect.objectContaining({ runId: current.id, status: 'error', students: 2 }),
+              ],
+            });
+          });
+
+          it('is yellow when a send run has resource errors', async () => {
+            const job = await seedMatched(['corr-1']);
+            const current = await seedSendRun(job.id, ['corr-1'], {
+              status: 'running',
+              summary: { studentAssessments: { records_processed: 10, records_failed: 2 } },
+            });
+
+            const payload = await done(current.id);
+
+            expect(payload.completedWithErrors).toBe(true);
+            expect(payload.jobProgress.sendRuns).toEqual([
+              expect.objectContaining({
+                runId: current.id,
+                resourceErrors: 'studentAssessments (2 of 10 failed)',
+              }),
+            ]);
+          });
+        });
+
+        it('keeps the Executor’s unmatched count in background fuzzy mode', async () => {
+          const job = await seedJob({
+            odsConfig: odsConfigA2425,
+            bundle: bundleA,
+            tenant: tenantA,
+            idMatchingMode: 'id_based_fuzzy_background',
+            runStatus: 'running',
+          });
+          const fullRun = job.runs[0];
+          await prisma.run.update({
+            where: { id: fullRun.id },
+            data: {
+              unmatchedStudentsInfo: { name: 'student_id', type: 'studentUniqueId', count: 3 },
+            },
+          });
+          // In this mode results arrive after `done`. Reporting them first
+          // makes sure the count would differ if the mode were ignored.
+          await reportMatchResults(
+            fullRun.id,
+            [1, 2, 3, 4, 5].map((n) => ({
+              correlation_id: `corr-${n}`,
+              candidate: { first_name: 'Ada' },
+              matches: [],
+            }))
+          );
+
+          const payload = await done(fullRun.id);
+
+          expect(payload.unmatchedStudentsCount).toBe(3);
+          expect(payload.summary).toContain('3 unmatched');
+          expect(payload.jobProgress).toBeUndefined();
         });
 
         it('should report reportable resource errors and the input params', async () => {
@@ -845,7 +1459,7 @@ describe('Earthbeam API', () => {
           const [, payload] = eventEmitterMock.mock.calls.find(([name]) => name === 'run_complete');
           expect(payload.completedWithErrors).toBe(true);
           expect(payload.result.hasResourceErrors).toBe(true);
-          expect(payload.summary).toContain('studentAssessments (2/10)');
+          expect(payload.summary).toContain('studentAssessments (2 of 10 failed)');
           expect(payload.summary).not.toContain('students (');
           expect(payload.input.params).toEqual(
             inputParams?.map(({ name, value }) => ({ name, value }))
@@ -956,6 +1570,11 @@ describe('Earthbeam API', () => {
       tokenA = await authService.createAccessToken({ runId: runA.id });
       endpointA = `/earthbeam/jobs/${runA.id}/output-files`;
       fileBasePath = jobA.fileBasePath!;
+      resetFileServiceMock(app.get(FileService));
+    });
+
+    afterEach(() => {
+      resetFileServiceMock(app.get(FileService));
     });
 
     it('should reject unauthenticated requests', async () => {
@@ -1010,6 +1629,40 @@ describe('Earthbeam API', () => {
         .set('Authorization', `Bearer ${tokenA}`)
         .send({ path: `${fileBasePath}/`, sentToOds: true });
       expect(res.status).toBe(400);
+    });
+
+    it.each([
+      ['sibling of the output directory', '/output-evil/ods'],
+      [
+        'dot-dot into another job',
+        '/output/ods/../../../other-partner/other-tenant/other-year/other-job/output/ods',
+      ],
+      ['input directory', '/input/x'],
+      ['bare output directory', '/output'],
+      ['dot segment', '/output/./ods'],
+      ['empty segment', '/output//ods'],
+    ])('should reject a path with %s and not list S3', async (_name, suffix) => {
+      const res = await request(app.getHttpServer())
+        .post(endpointA)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({ path: `${fileBasePath}${suffix}`, sentToOds: true });
+
+      expect(res.status).toBe(400);
+      expect(fileServiceMock.listFilesAtPath).not.toHaveBeenCalled();
+      expect(await prisma.runOutputFileSet.count({ where: { runId: runA.id } })).toBe(0);
+    });
+
+    it('should accept a path more than one level below output/', async () => {
+      fileServiceMock.listFilesAtPath.mockResolvedValueOnce([
+        { key: `${fileBasePath}/output/a/b/output1.jsonl`, name: 'output1.jsonl' },
+      ]);
+
+      const res = await request(app.getHttpServer())
+        .post(endpointA)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({ path: `${fileBasePath}/output/a/b`, sentToOds: true });
+
+      expect(res.status).toBe(201);
     });
 
     it('should reject when no files are found at the given path', async () => {
