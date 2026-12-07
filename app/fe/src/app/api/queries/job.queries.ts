@@ -137,10 +137,15 @@ export const useInvalidateJobQueries = (jobId: string | number) => {
   };
 };
 
-// A cursor belongs to one run's log stream
+// A cursor belongs to one run's log stream. Keyed outside ['jobs', jobId] so a stage
+// change doesn't refetch every loaded page of every open run, and never stale on its
+// own: it fetches when opened, on "load more" or "check for new lines", or on retry.
 export const getJobLogs = (jobId: string, runId: number) =>
   infiniteQueryOptions({
-    queryKey: ['jobs', jobId, 'logs', runId],
+    queryKey: ['job-logs', jobId, runId],
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     queryFn: ({ pageParam }) =>
       methods.getOne(`/jobs/${jobId}/runs/${runId}/logs`, GetJobLogsDto, {
         params: pageParam ? { cursor: pageParam } : undefined,
