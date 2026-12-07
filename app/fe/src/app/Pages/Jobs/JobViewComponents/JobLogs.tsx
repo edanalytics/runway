@@ -30,13 +30,13 @@ const LogLines = ({ jobId, run }: { jobId: number; run: GetRunDto }) => {
     hasNextPage,
     fetchNextPage,
     isFetchingNextPage,
+    isFetchNextPageError,
     refetch,
     isRefetching,
   } = useInfiniteQuery(logsQuery);
   const [wrapLines, setWrapLines] = useState(true);
   const [newestFirst, setNewestFirst] = useState(false);
   const [search, setSearch] = useState<string | undefined>();
-  const [cursorRejected, setCursorRejected] = useState(false);
 
   // Keyed by position in the stream, which stays put when filtering or sorting.
   // Timestamps are formatted once here rather than on every render of every line.
@@ -67,12 +67,8 @@ const LogLines = ({ jobId, run }: { jobId: number; run: GetRunDto }) => {
   const fetchMore = async () => {
     const result = await fetchNextPage();
     if (result.isError) {
-      // The API answers 400 when it rejects the cursor (for example, an expired one), and
-      // retrying it would fail the same way. The loaded lines stay; reloading is the reader's call.
-      setCursorRejected((result.error as { statusCode?: number }).statusCode === 400);
       return;
     }
-    setCursorRejected(false);
     if (isRedundantLastPage(result.data?.pages ?? [])) {
       queryClient.setQueryData(logsQuery.queryKey, (old) =>
         old ? { pages: old.pages.slice(0, -1), pageParams: old.pageParams.slice(0, -1) } : old
@@ -108,6 +104,10 @@ const LogLines = ({ jobId, run }: { jobId: number; run: GetRunDto }) => {
     );
   }
 
+  // The API answers 400 when it rejects the cursor (for example, an expired one), and
+  // retrying it would fail the same way. The loaded lines stay; reloading is the reader's call.
+  const cursorRejected =
+    isFetchNextPageError && (error as { statusCode?: number } | null)?.statusCode === 400;
   const atEnd = data.pages[data.pages.length - 1].atEnd || !hasNextPage;
   const checkedAt = new Date(dataUpdatedAt).toLocaleTimeString();
 
@@ -167,10 +167,7 @@ const LogLines = ({ jobId, run }: { jobId: number; run: GetRunDto }) => {
         {cursorRejected && (
           <Button
             {...linkProps}
-            onClick={() => {
-              setCursorRejected(false);
-              queryClient.resetQueries({ queryKey: logsQuery.queryKey });
-            }}
+            onClick={() => queryClient.resetQueries({ queryKey: logsQuery.queryKey })}
           >
             reload from start
           </Button>
