@@ -16,6 +16,10 @@ describe('isRedundantLastPage', () => {
     expect(isRedundantLastPage([page('f/5', false, 5), page('f/9', false)])).toBe(false);
   });
 
+  it('keeps an empty page that flips the end flag, or load more would repeat its cursor', () => {
+    expect(isRedundantLastPage([page('f/5', false, 5), page('f/5', true)])).toBe(false);
+  });
+
   it('keeps a page with lines', () => {
     expect(isRedundantLastPage([page('f/5', true, 5), page('f/6', true, 1)])).toBe(false);
   });
