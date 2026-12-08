@@ -15,6 +15,7 @@ export const RunwaySearchInput = ({
   onChange,
   debounce = 300,
   placeholder = 'Search',
+  'aria-label': ariaLabel,
   sx,
   ...rest
 }: Omit<InputGroupProps, 'onChange'> & {
@@ -53,6 +54,7 @@ export const RunwaySearchInput = ({
       paddingLeft="2.5rem"
       paddingRight={10}
       placeholder={placeholder}
+      aria-label={ariaLabel ?? placeholder}
       _placeholder={{ color: 'blue.50-40' }}
       value={value ?? ''}
       onChange={(v) => onChange(v)}
