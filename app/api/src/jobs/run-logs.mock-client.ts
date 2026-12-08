@@ -81,7 +81,7 @@ const start = (s: Script) =>
       " 'customDescriptorMappings': {'gradeLevelDescriptors': {'09': 'Ninth grade',",
       "                                                        '10': 'Tenth grade',",
       "                                                        '11': 'Eleventh grade'}},",
-      " 'idMatchingMode': 'id_based',",
+      " 'idMatchingMode': 'id_based_fuzzy_background',",
       " 'inputFiles': {'INPUT_FILE': {'encoding': None,",
       "                               'is_plausible_non_utf8': False,",
       `                               'path': 's3://runway-local-dev-data-integration/ea/district-a/2526/412/input/INPUT_FILE__${TASK.inputFile}'}},`,

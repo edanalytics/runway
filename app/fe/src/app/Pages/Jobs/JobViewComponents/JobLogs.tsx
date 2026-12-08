@@ -187,7 +187,7 @@ const LogLines = ({
           </Button>
         )}
         {/* Offered at the end for finished runs too: background matching keeps logging after the run is done */}
-        {hasNextPage && (
+        {hasNextPage && !cursorRejected && (
           <Button
             {...linkProps}
             aria-disabled={isFetchingNextPage || undefined}
