@@ -1,6 +1,6 @@
 import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
 import { JobsService } from './jobs.service';
-import { JobLogsService } from './job-logs.service';
+import { RunLogsService } from './run-logs.service';
 import { RunsService } from './runs.service';
 import { StudentMatchReviewService } from './student-match-review.service';
 import { StudentMatchSubmitService } from './student-match-submit.service';
@@ -14,7 +14,7 @@ import { IdrsModule } from '../idrs/idrs.module';
   imports: [EarthbeamModule, FileModule, IdrsModule],
   providers: [
     JobsService,
-    JobLogsService,
+    RunLogsService,
     RunsService,
     StudentMatchReviewService,
     StudentMatchSubmitService,

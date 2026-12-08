@@ -15,7 +15,7 @@ import {
   PostStudentMatchSubmitDto,
   PostStudentMatchSubmitResponseDto,
   StudentSearchDetailsDto,
-  GetJobLogsDto,
+  GetRunLogsDto,
 } from '@edanalytics/models';
 import { EntityQueryBuilder } from './builder';
 import { apiClient, methods } from '../methods';
@@ -140,14 +140,14 @@ export const useInvalidateJobQueries = (jobId: string | number) => {
 // A cursor belongs to one run's log stream. Keyed outside ['jobs', jobId] so a stage
 // change doesn't refetch every loaded page of every open run, and never stale on its
 // own: it fetches when opened, on "load more" or "check for new lines", or on retry.
-export const getJobLogs = (jobId: string, runId: number) =>
+export const getRunLogs = (jobId: string, runId: number) =>
   infiniteQueryOptions({
-    queryKey: ['job-logs', jobId, runId],
+    queryKey: ['run-logs', jobId, runId],
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     queryFn: ({ pageParam }) =>
-      methods.getOne(`/jobs/${jobId}/runs/${runId}/logs`, GetJobLogsDto, {
+      methods.getOne(`/jobs/${jobId}/runs/${runId}/logs`, GetRunLogsDto, {
         params: pageParam ? { cursor: pageParam } : undefined,
       }),
     initialPageParam: null as string | null,

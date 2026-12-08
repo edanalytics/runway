@@ -2,7 +2,7 @@ import { Box, Button, HStack, Highlight, Spacer, Spinner, Switch, VStack } from 
 import { GetJobDto, GetRunDto } from '@edanalytics/models';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { getJobLogs } from '../../../api/queries/job.queries';
+import { getRunLogs } from '../../../api/queries/job.queries';
 import { RunwaySearchInput } from '../../../components/RunwaySearchInput';
 
 const switchSx = {
@@ -24,7 +24,7 @@ const LogLines = ({
   run: GetRunDto;
   focusToggle: () => void;
 }) => {
-  const logsQuery = getJobLogs(jobId.toString(), run.id);
+  const logsQuery = getRunLogs(jobId.toString(), run.id);
   const isComplete = run.isComplete;
   const queryClient = useQueryClient();
   const {

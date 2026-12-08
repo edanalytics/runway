@@ -7,7 +7,7 @@ import {
   InvalidParameterException,
   ResourceNotFoundException,
 } from '@aws-sdk/client-cloudwatch-logs';
-import { GetJobLogEventDto, GetJobLogsDto } from '@edanalytics/models';
+import { GetRunLogEventDto, GetRunLogsDto } from '@edanalytics/models';
 import { PRISMA_READ_ONLY } from '../database';
 import { AppConfigService } from '../config/app-config.service';
 import {
@@ -15,7 +15,7 @@ import {
   executorLogStreamName,
   isExecutorTaskSize,
 } from '../earthbeam/executor/executor-task-names';
-import { MockExecutorLogsClient } from './job-logs.mock-client';
+import { MockExecutorLogsClient } from './run-logs.mock-client';
 
 const PAGE_SIZE = 10000;
 // GetLogEvents can return short or empty pages before the end of a stream, so
@@ -28,13 +28,13 @@ const MAX_REQUESTS_PER_PAGE = 5;
 // seconds each, and well under the load balancer's 60s idle timeout.
 const PAGE_DEADLINE_MS = 15000;
 
-export type GetJobLogsResult =
-  | { status: 'SUCCESS'; data: GetJobLogsDto }
+export type GetRunLogsResult =
+  | { status: 'SUCCESS'; data: GetRunLogsDto }
   | { status: 'ERROR'; code: 'NO_RUN' | 'NO_TASK' | 'STREAM_NOT_FOUND' | 'INVALID_CURSOR' };
 
 @Injectable()
-export class JobLogsService {
-  private readonly logger = new Logger(JobLogsService.name);
+export class RunLogsService {
+  private readonly logger = new Logger(RunLogsService.name);
   private readonly logsClient: {
     send(
       command: GetLogEventsCommand,
@@ -60,7 +60,7 @@ export class JobLogsService {
   // cursor back to get the next page. atEnd marks the current end of the
   // stream; while the executor is still writing, the cursor picks up lines
   // written since.
-  async getLogs(jobId: Job['id'], runId: Run['id'], cursor?: string): Promise<GetJobLogsResult> {
+  async getLogs(jobId: Job['id'], runId: Run['id'], cursor?: string): Promise<GetRunLogsResult> {
     // The caller is authorized for the job, so the run must be one of its own
     const run = await this.prisma.run.findFirst({
       where: { id: runId, jobId },
@@ -83,7 +83,7 @@ export class JobLogsService {
     const logGroupName = executorLogGroupName(envLabel, run.taskSize);
     const logStreamName = executorLogStreamName(envLabel, run.taskSize, run.ecsTaskArn);
 
-    const events: GetJobLogEventDto[] = [];
+    const events: GetRunLogEventDto[] = [];
     let token = cursor;
     // The SDK's retry backoff doesn't observe the signal, so a page can outlast the bound by the backoff delay
     const abortSignal = AbortSignal.timeout(PAGE_DEADLINE_MS);

@@ -1,7 +1,7 @@
 import { Expose, Type } from 'class-transformer';
 import { makeSerializer } from '../utils';
 
-export class GetJobLogEventDto {
+export class GetRunLogEventDto {
   @Expose()
   timestamp: number | null;
 
@@ -9,10 +9,10 @@ export class GetJobLogEventDto {
   message: string;
 }
 
-export class GetJobLogsDto {
+export class GetRunLogsDto {
   @Expose()
-  @Type(() => GetJobLogEventDto)
-  events: GetJobLogEventDto[];
+  @Type(() => GetRunLogEventDto)
+  events: GetRunLogEventDto[];
 
   // Pass back as `cursor` to get the next page, or, at the end, any lines
   // written since. Null only if CloudWatch gave no position to resume from.
@@ -25,4 +25,4 @@ export class GetJobLogsDto {
   atEnd: boolean;
 }
 
-export const toGetJobLogsDto = makeSerializer<GetJobLogsDto>(GetJobLogsDto);
+export const toGetRunLogsDto = makeSerializer<GetRunLogsDto>(GetRunLogsDto);

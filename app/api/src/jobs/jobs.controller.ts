@@ -25,7 +25,7 @@ import { ApiTags } from '@nestjs/swagger';
 import { PRISMA_APP_USER } from '../database';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { JobsService } from './jobs.service';
-import { JobLogsService } from './job-logs.service';
+import { RunLogsService } from './run-logs.service';
 import { FileService } from '../files/file.service';
 import { noStudentsToMatch, StudentMatchReviewService } from './student-match-review.service';
 import { StudentMatchSubmitService } from './student-match-submit.service';
@@ -41,7 +41,7 @@ import {
   NOTE_CHAR_LIMIT,
   PostJobDto,
   PostJobResponseDto,
-  toGetJobLogsDto,
+  toGetRunLogsDto,
   PostStudentMatchDecisionDto,
   PostStudentMatchSubmitDto,
   PutJobResolveDto,
@@ -108,7 +108,7 @@ export class JobsController {
   constructor(
     @Inject(PRISMA_APP_USER) private prisma: PrismaClient,
     private jobService: JobsService,
-    private jobLogsService: JobLogsService,
+    private runLogsService: RunLogsService,
     private fileService: FileService,
     private studentMatchReview: StudentMatchReviewService,
     private studentMatchSubmit: StudentMatchSubmitService
@@ -316,9 +316,9 @@ export class JobsController {
     if (cursor !== undefined && (typeof cursor !== 'string' || cursor === '')) {
       throw new BadRequestException('cursor must be a single, non-empty string');
     }
-    const result = await this.jobLogsService.getLogs(jobId, runId, cursor);
+    const result = await this.runLogsService.getLogs(jobId, runId, cursor);
     if (result.status === 'SUCCESS') {
-      return toGetJobLogsDto(result.data);
+      return toGetRunLogsDto(result.data);
     }
     switch (result.code) {
       case 'INVALID_CURSOR':

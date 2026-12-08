@@ -11,7 +11,7 @@ import {
 //
 // The paging reproduces CloudWatch's (f/<offset> tokens, the same token handed
 // back at the end, only events up to now, so a run seeded to start now fills in
-// over a few minutes), because job-logs.service.ts relies on it. The log text
+// over a few minutes), because run-logs.service.ts relies on it. The log text
 // is illustrative: one event per line of container output, in the shape the
 // awslogs driver stores, but not kept in sync with executor/executor/executor.py.
 

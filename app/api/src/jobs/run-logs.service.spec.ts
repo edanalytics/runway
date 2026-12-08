@@ -6,15 +6,15 @@ import {
 } from '@aws-sdk/client-cloudwatch-logs';
 import { PrismaClient } from '@prisma/client';
 import { AppConfigService } from '../config/app-config.service';
-import { JobLogsService } from './job-logs.service';
-import { MockExecutorLogsClient } from './job-logs.mock-client';
+import { RunLogsService } from './run-logs.service';
+import { MockExecutorLogsClient } from './run-logs.mock-client';
 
-describe('JobLogsService', () => {
+describe('RunLogsService', () => {
   const ecsTaskArn = 'arn:aws:ecs:us-east-2:123456789012:task/env-cluster/abc123';
 
   let findFirst: jest.Mock;
   let logsSend: jest.Mock;
-  let service: JobLogsService;
+  let service: RunLogsService;
 
   const page = (nextForwardToken: string | undefined, messages: string[] = []) => ({
     nextForwardToken,
@@ -28,7 +28,7 @@ describe('JobLogsService', () => {
     const appConfig = {
       get: jest.fn((key: string) => ({ ENVLABEL: 'env', AWS_REGION: 'us-east-2' }[key])),
     };
-    service = new JobLogsService(
+    service = new RunLogsService(
       { run: { findFirst } } as unknown as PrismaClient,
       appConfig as unknown as AppConfigService
     );
@@ -222,7 +222,7 @@ describe('JobLogsService', () => {
         get: jest.fn((key: string) => ({ LOCAL_EXECUTOR_LOGS: mockSetting }[key])),
         isDevEnvironment: () => isDev,
       };
-      const selected = new JobLogsService(
+      const selected = new RunLogsService(
         {} as PrismaClient,
         appConfig as unknown as AppConfigService
       );

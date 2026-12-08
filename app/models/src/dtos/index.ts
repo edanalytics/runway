@@ -16,7 +16,7 @@ export * from './earthbeam-api.dto';
 export * from './job-error.dto';
 export * from './run.dto';
 export * from './output-file.dto';
-export * from './job-logs.dto';
+export * from './run-logs.dto';
 export * from './job-note.dto';
 export * from './student-match-results.dto';
 export * from './student-match-submit.dto';
