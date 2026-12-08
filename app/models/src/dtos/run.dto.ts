@@ -34,8 +34,9 @@ export class GetRunDto
 
   /**
    * Whether the run recorded the ECS task its executor logs are found by, without exposing the
-   * ARN. Runs from before the task was recorded, and local runs, have none. As with
-   * GetJobDto.isApiInitiated, the ARN is gone after serialization, so reuse the computed value.
+   * ARN. Runs from before the task was recorded, local runs and runs that failed to launch
+   * have none. As with GetJobDto.isApiInitiated, the ARN is gone after serialization, so reuse
+   * the computed value.
    */
   @Expose()
   @Transform(({ obj }) => !!obj.ecsTaskArn || !!obj.hasEcsTask)

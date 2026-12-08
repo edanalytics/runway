@@ -25,7 +25,9 @@ const PAGE_SIZE = 10000;
 const MAX_REQUESTS_PER_PAGE = 5;
 // Bounds the whole page, SDK retries included, so a slow CloudWatch fails the
 // request rather than hanging it. Up to five full 10,000-event reads at a few
-// seconds each, and well under the load balancer's 60s idle timeout.
+// seconds each, and well under the load balancer's 60s idle timeout. The SDK's
+// retry backoff doesn't observe the signal, so a page can outlast the bound by
+// the backoff delay.
 const PAGE_DEADLINE_MS = 15000;
 
 export type GetRunLogsResult =
@@ -70,7 +72,6 @@ export class RunLogsService {
       return { status: 'ERROR', code: 'NO_RUN' };
     }
 
-    // Runs started by the local executors, or before the task was recorded, have no task
     if (!run.ecsTaskArn || !isExecutorTaskSize(run.taskSize)) {
       return { status: 'ERROR', code: 'NO_TASK' };
     }
@@ -85,7 +86,6 @@ export class RunLogsService {
 
     const events: GetRunLogEventDto[] = [];
     let token = cursor;
-    // The SDK's retry backoff doesn't observe the signal, so a page can outlast the bound by the backoff delay
     const abortSignal = AbortSignal.timeout(PAGE_DEADLINE_MS);
     for (let i = 0; i < MAX_REQUESTS_PER_PAGE && events.length < PAGE_SIZE; i++) {
       let response;

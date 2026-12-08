@@ -186,7 +186,7 @@ const LogLines = ({
             reload from start
           </Button>
         )}
-        {/* Offered at the end for finished jobs too: background matching keeps logging after the run is done */}
+        {/* Offered at the end for finished runs too: background matching keeps logging after the run is done */}
         {hasNextPage && (
           <Button
             {...linkProps}
@@ -264,9 +264,8 @@ const RunLogs = ({
         </Box>
         {isLatest && <Box opacity="0.6">latest run</Box>}
         {run.kind === 'send' && <Box opacity="0.6">send run</Box>}
-        {/* The run records its ECS task once the task launches. Runs without one predate that,
-            ran locally, or failed to launch; a starting run gets one shortly, and the job
-            refetches as it moves through its stages. */}
+        {/* A run records its ECS task once the task launches (see GetRunDto.hasEcsTask), so a
+            starting run gets one shortly; the job refetches as it moves through its stages. */}
         {run.hasEcsTask ? (
           <Button
             {...linkProps}
