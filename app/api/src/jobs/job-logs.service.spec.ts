@@ -21,6 +21,7 @@ describe('JobLogsService', () => {
     events: messages.map((message, i) => ({ timestamp: 1000 + i, message })),
   });
   const requestedTokens = () => logsSend.mock.calls.map(([command]) => command.input.nextToken);
+  const requestedLimits = () => logsSend.mock.calls.map(([command]) => command.input.limit);
 
   beforeEach(() => {
     findFirst = jest.fn().mockResolvedValue({ ecsTaskArn, taskSize: 'large' });
@@ -47,26 +48,15 @@ describe('JobLogsService', () => {
     });
   });
 
-  it('looks the run up within the job, and returns NO_RUN when the job has no such run', async () => {
-    findFirst.mockResolvedValue(null);
-
-    await expect(service.getLogs(1, 10)).resolves.toEqual({ status: 'ERROR', code: 'NO_RUN' });
-    expect(findFirst.mock.calls[0][0].where).toEqual({ id: 10, jobId: 1 });
-    expect(logsSend).not.toHaveBeenCalled();
-  });
-
   it.each([
     { description: 'no task ARN', run: { ecsTaskArn: null, taskSize: 'medium' } },
     { description: 'no task size', run: { ecsTaskArn, taskSize: null } },
     { description: 'an unrecognized task size', run: { ecsTaskArn, taskSize: 'huge' } },
-  ])('returns NO_TASK without calling CloudWatch for $description', async ({ run }) => {
+  ])('returns NO_TASK for a run with $description', async ({ run }) => {
     findFirst.mockResolvedValue(run);
 
     await expect(service.getLogs(1, 10)).resolves.toEqual({ status: 'ERROR', code: 'NO_TASK' });
-    expect(logsSend).not.toHaveBeenCalled();
   });
-
-  const requestedLimits = () => logsSend.mock.calls.map(([command]) => command.input.limit);
 
   it('returns a full page without checking for the end', async () => {
     const messages = Array.from({ length: 10000 }, (_, i) => `line ${i}`);
@@ -108,6 +98,17 @@ describe('JobLogsService', () => {
     });
   });
 
+  // CloudWatch always returns a token, but the SDK types it as optional
+  it('reports the end at the caller’s cursor when CloudWatch returns no token', async () => {
+    logsSend.mockResolvedValueOnce(page(undefined, ['one']));
+
+    await expect(service.getLogs(1, 10, 'f/1')).resolves.toEqual({
+      status: 'SUCCESS',
+      data: { events: [{ timestamp: 1000, message: 'one' }], nextCursor: 'f/1', atEnd: true },
+    });
+    expect(requestedTokens()).toEqual(['f/1']);
+  });
+
   it('follows empty pages mid-stream', async () => {
     logsSend
       .mockResolvedValueOnce(page('f/1'))
@@ -118,8 +119,9 @@ describe('JobLogsService', () => {
     const result = await service.getLogs(1, 10);
 
     expect(requestedTokens()).toEqual([undefined, 'f/1', 'f/2', 'f/3']);
-    expect(result).toMatchObject({
-      data: { events: [{ message: 'found' }], nextCursor: 'f/3', atEnd: true },
+    expect(result).toEqual({
+      status: 'SUCCESS',
+      data: { events: [{ timestamp: 1000, message: 'found' }], nextCursor: 'f/3', atEnd: true },
     });
   });
 

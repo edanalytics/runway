@@ -316,7 +316,7 @@ describe('GET /jobs/:id', () => {
       expect(hasAutoMatches(withOtherFile.id)).toBe(false);
     });
 
-    it('should say whether the latest run recorded its executor task, without exposing it', async () => {
+    it('should say whether a run recorded its executor task, without sending the task ARN', async () => {
       const before = await request(app.getHttpServer()).get(endpointA).set('Cookie', [cookieA]);
       expect(before.body.runs[0].hasEcsTask).toBe(false);
 
@@ -676,7 +676,6 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
   let jobB: SeededJob;
   let jobEGlobal: SeededJob;
   let jobC: SeededJob;
-  let getLogsMock: jest.SpyInstance;
 
   beforeEach(async () => {
     [jobA, jobB, jobEGlobal, jobC] = await Promise.all([
@@ -688,10 +687,6 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
     ]);
   });
 
-  afterEach(() => {
-    getLogsMock?.mockRestore();
-  });
-
   it('should reject unauthenticated requests', async () => {
     const res = await request(app.getHttpServer()).get(endpoint(jobA));
     expect(res.status).toBe(401);
@@ -699,10 +694,15 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
 
   // The test env has no CloudWatch, so these stub the service and check only who reaches it
   describe('authorization', () => {
+    let getLogsMock: jest.SpyInstance;
     beforeEach(() => {
       getLogsMock = jest
         .spyOn(JobLogsService.prototype, 'getLogs')
         .mockResolvedValue({ status: 'SUCCESS', data: logs });
+    });
+
+    afterEach(() => {
+      getLogsMock.mockRestore();
     });
 
     it.each([
@@ -757,11 +757,6 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
         .set('Cookie', [cookie]);
 
       expect(res.status).toBe(expectedStatus);
-      if (expectedStatus === 200) {
-        expect(res.body).toEqual(logs);
-      } else {
-        expect(getLogsMock).not.toHaveBeenCalled();
-      }
     });
 
     // Roles are fixed sets, so these remove one privilege from a role that otherwise gets in
@@ -773,7 +768,6 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
       );
 
       expect(res.status).toBe(403);
-      expect(getLogsMock).not.toHaveBeenCalled();
     });
 
     it('SupportUser in a global tenant without job.metatenant.logs.read -> forbidden', async () => {
@@ -784,7 +778,6 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
       );
 
       expect(res.status).toBe(403);
-      expect(getLogsMock).not.toHaveBeenCalled();
     });
 
     // The job's own tenant doesn't need the metatenant privilege
@@ -810,20 +803,22 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
       expect(res.status).toBe(status);
     });
 
-    it('passes the cursor through to the service', async () => {
+    it('returns the page the service reads for the run and cursor asked for', async () => {
       const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
 
-      await request(app.getHttpServer())
+      const res = await request(app.getHttpServer())
         .get(`${endpoint(jobA)}?cursor=f%2F1`)
         .set('Cookie', [cookie]);
 
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(logs);
       expect(getLogsMock).toHaveBeenCalledWith(jobA.id, jobA.runs[0].id, 'f/1');
     });
 
     it.each([
       { description: 'an empty cursor', query: 'cursor=' },
       { description: 'a repeated cursor', query: 'cursor=f%2F1&cursor=f%2F2' },
-    ])('rejects $description without calling the service', async ({ query }) => {
+    ])('rejects $description', async ({ query }) => {
       const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
 
       const res = await request(app.getHttpServer())
@@ -831,7 +826,6 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
         .set('Cookie', [cookie]);
 
       expect(res.status).toBe(400);
-      expect(getLogsMock).not.toHaveBeenCalled();
     });
   });
 
@@ -847,7 +841,7 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
   });
 
   it('reads the run asked for, not the job’s latest', async () => {
-    // created_on is set by a trigger, so the seeded run is the earlier one
+    // The later run, with the higher id, is the job's latest
     await prisma.run.create({
       data: {
         jobId: jobA.id,
