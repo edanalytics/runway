@@ -37,6 +37,8 @@ export const RunwaySelect = <T extends FieldValues, K extends FieldPath<T> = Fie
     <FormControl isInvalid={fieldState.invalid} paddingX="0px">
       <FormLabel htmlFor={inputId} paddingX="200">{label}</FormLabel>
       <Select
+        // react-hook-form focuses the first invalid field on submit through this ref
+        ref={field.ref}
         inputId={inputId}
         value={value}
         onChange={(e) => field.onChange(e?.value)}

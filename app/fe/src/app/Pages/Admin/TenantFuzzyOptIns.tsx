@@ -74,11 +74,13 @@ export const TenantFuzzyOptIns = () => {
 
   return (
     <VStack align="stretch" gap="200" mt="500">
-      <Box as="h3" textStyle="h3">
+      <Box as="h2" textStyle="h3">
         fuzzy matching pilot
       </Box>
 
-      {generalError && <RunwayErrorBox message={generalError} showButton={false} mb="300" />}
+      {generalError && (
+        <RunwayErrorBox message={generalError} showButton={false} mb="300" role="alert" />
+      )}
 
       <VStack layerStyle="contentBox" padding="300" align="stretch" gap="300">
         {optedIn.length > 0 ? (

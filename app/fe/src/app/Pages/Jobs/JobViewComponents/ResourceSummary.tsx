@@ -65,7 +65,7 @@ export const ResourceSummary = ({ job }: { job: GetJobDto }) => {
         failed.length === 0 && notSent.length === 0 && success.length > 0 ? (
           <Box>
             <HStack gap="200">
-              <Box bg="green.300" padding="100" borderRadius="21px">
+              <Box bg="green.300" padding="100" borderRadius="21px" aria-hidden="true">
                 <IconCheckmark />
               </Box>
               <Box textStyle="bodyLargeBold">
@@ -92,7 +92,7 @@ export const ResourceSummary = ({ job }: { job: GetJobDto }) => {
             <HStack gap="200">
               <VStack alignItems="flex-start" textColor="blue.50">
                 <HStack gap="200">
-                  <Box bg="pink.400" padding="200" borderRadius="21px">
+                  <Box bg="pink.400" padding="200" borderRadius="21px" aria-hidden="true">
                     <IconExclamation />
                   </Box>
                   <Box textStyle="bodyLargeBold">
@@ -197,7 +197,7 @@ const AutoMatchesDownload = ({ jobId }: { jobId: GetJobDto['id'] }) => {
           />
         </HStack>
         {hasDownloadError && (
-          <Box textStyle="body" textColor="pink.100">
+          <Box role="alert" textStyle="body" textColor="pink.100">
             error downloading file
           </Box>
         )}

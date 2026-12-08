@@ -133,7 +133,7 @@ export const Landing = () => {
                   maxWidth: '34rem',
                 }}
               >
-                <img src={logoUrl} alt="logo" style={{ width: '100%', maxWidth: '17rem' }} />
+                <img src={logoUrl} alt="Runway" style={{ width: '100%', maxWidth: '17rem' }} />
               </div>
               <button
                 style={{
@@ -162,7 +162,7 @@ export const Landing = () => {
                     : () => (window.location.href = loginUrl)
                 }
               >
-                log in <img src={rightArrowUrl} alt="login arrow icon" />
+                log in <img src={rightArrowUrl} alt="" />
               </button>
               <div
                 style={{

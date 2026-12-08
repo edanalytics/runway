@@ -22,6 +22,11 @@ export const RunwayStdTablePagination: ChakraComponent<typeof StdTablePagination
           borderRadius: '4px',
           backgroundColor: 'blue.700',
         },
+        // Chakra's Select focus style (blue.500) is too dark on blue.700 and beats the global ring
+        'select:focus-visible': {
+          boxShadow: 'outline',
+          borderColor: 'blue.50-40',
+        },
         option: {
           color: 'blue.700',
         },

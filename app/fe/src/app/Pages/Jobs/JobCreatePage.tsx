@@ -308,7 +308,7 @@ export const JobCreatePage = () => {
             </Box>
           </VStack>
           <VStack alignItems={'flex-end'} width="100%" gap="300">
-            {formError && <RunwayErrorBox message={formError} />}
+            {formError && <RunwayErrorBox message={formError} role="alert" />}
             <RunwayBottomButtonRow
               backPath="/assessments"
               rightText="submit"

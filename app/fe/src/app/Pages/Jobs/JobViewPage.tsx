@@ -10,6 +10,7 @@ import {
   TabPanels,
   Tabs,
   VStack,
+  VisuallyHidden,
 } from '@chakra-ui/react';
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import {
@@ -20,7 +21,7 @@ import {
 } from '../../api/queries/job.queries';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { schoolYearQueries } from '../../api';
-import { JobStatus } from './SharedJobComponents/JobStatus';
+import { JobStatus, statusToLabel } from './SharedJobComponents/JobStatus';
 import { useEffect, useState } from 'react';
 import { GetRunUpdateDto } from '@edanalytics/models';
 import { JobProgressTracker } from './JobViewComponents/ProgressTracker/JobProgressTracker';
@@ -186,7 +187,7 @@ export const JobViewPage = () => {
                   padding: '300',
                   minH: 'fit-content',
                 },
-                '& button:hover': {
+                '& button:hover:not(:focus-visible)': {
                   boxShadow: '0px 0px 4px 1px var(--chakra-colors-blue-50-40)',
                 },
               }}
@@ -195,8 +196,15 @@ export const JobViewPage = () => {
               <JobStatus job={job} allowStatusChange={true} />
             </Box>
           ) : (
-            <JobStatus job={job} allowStatusChange={false} />
+            <Box aria-hidden="true">
+              <JobStatus job={job} allowStatusChange={false} />
+            </Box>
           )}
+          {/* One live region that stays mounted as the badge swaps between the spinner and the two status
+              layouts, since a region inserted along with its text isn't announced. It is its own element
+              because the changeable badge's popover renders inline and its content would be announced
+              when it opens. The non-changeable badge is aria-hidden so this region is its only reading. */}
+          <VisuallyHidden role="status">{statusToLabel({ job })}</VisuallyHidden>
         </HStack>
         <Box textStyle="h6">
           {job.displayStartedOn ? `started ${job.displayStartedOn}` : 'not started'}

@@ -57,7 +57,7 @@ export const OdsConnectionForm = <T extends FieldValues & OdsConnectionFormField
         </VStack>
         <VStack width="100%">
           {mutation.isError ? (
-            <RunwayErrorBox message={mutation.error.message} marginBottom="500" />
+            <RunwayErrorBox message={mutation.error.message} marginBottom="500" role="alert" />
           ) : null}
           <HStack justifyContent="space-between" width="100%">
             <GoBackLink to="/ods-configs" />

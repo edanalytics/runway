@@ -17,7 +17,7 @@ export const Footer = () => {
         <Text textStyle="accent" py="200">
           brought to you by
         </Text>
-        <img src={eaLogoUrl} />
+        <img src={eaLogoUrl} alt="Education Analytics" />
       </VStack>
       <VStack gap="200" alignItems="end">
         <HStack textStyle="button" color="green.400" gap="200">

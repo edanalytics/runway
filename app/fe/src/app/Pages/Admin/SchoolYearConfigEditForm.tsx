@@ -170,8 +170,8 @@ export const SchoolYearConfigEditForm = ({ data, modifiedAt, tableSx, onCancel, 
 
   return (
     <Box>
-      {staleMessage && <RunwayErrorBox message={staleMessage} showButton={false} mb="300" />}
-      {generalError && <RunwayErrorBox message={generalError} showButton={false} mb="300" />}
+      {staleMessage && <RunwayErrorBox message={staleMessage} showButton={false} mb="300" role="alert" />}
+      {generalError && <RunwayErrorBox message={generalError} showButton={false} mb="300" role="alert" />}
 
       <TableContainer
         overflow="auto"

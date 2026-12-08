@@ -25,7 +25,7 @@ const FileForDownload = ({ file }: { file: GetFileDto }) => {
         />
       </HStack>
       {hasDownloadError && (
-        <Box textStyle="body" textColor="pink.100" marginTop="-0.5rem">
+        <Box role="alert" textStyle="body" textColor="pink.100" marginTop="-0.5rem">
           error downloading file
         </Box>
       )}

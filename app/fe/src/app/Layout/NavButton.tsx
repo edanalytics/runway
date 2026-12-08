@@ -17,7 +17,6 @@ export const NavButton = (props: INavButtonProps) => {
   return (
     <Box
       as={RouterLink}
-      role="navigation"
       to={props.route}
       w="100%"
       minH="7rem"
@@ -34,7 +33,7 @@ export const NavButton = (props: INavButtonProps) => {
         background: 'blue.800',
       }}
     >
-      <Icon as={props.icon} boxSize="42px" />
+      <Icon as={props.icon} boxSize="42px" aria-hidden="true" />
       <Box textStyle="button" as="span">
         {props.text}
       </Box>

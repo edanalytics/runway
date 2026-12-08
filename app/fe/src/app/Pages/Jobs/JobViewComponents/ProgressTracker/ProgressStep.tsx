@@ -1,4 +1,4 @@
-import { Box, Flex, VStack } from '@chakra-ui/react';
+import { Box, Flex, VStack, VisuallyHidden } from '@chakra-ui/react';
 import { ProgressStepStatus } from './JobProgressTracker';
 import { IconCheckmark, IconExclamation } from '../../../../../assets/icons';
 
@@ -36,10 +36,12 @@ export const ProgressStep = ({
 
   return (
     <VStack
+      as="li"
       opacity={status === 'not started' ? '60%' : undefined}
       qa-job-status={status} // used by automated tests, to track when the progress step achieves the given status
     >
       <Flex
+        aria-hidden="true"
         borderWidth="2px"
         borderRadius="40px"
         width="2rem"
@@ -59,7 +61,10 @@ export const ProgressStep = ({
           <IconExclamation />
         )}
       </Flex>
-      <Box textStyle="h6">{title}</Box>
+      <Box textStyle="h6">
+        {title}
+        <VisuallyHidden>: {status}</VisuallyHidden>
+      </Box>
     </VStack>
   );
 };

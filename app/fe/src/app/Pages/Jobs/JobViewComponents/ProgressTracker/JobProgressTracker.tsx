@@ -64,7 +64,15 @@ export const JobProgressTracker = ({
   };
 
   return (
-    <HStack width="100%" justifyContent="space-between" alignItems="baseline">
+    <HStack
+      as="ol"
+      role="list"
+      aria-label="Job progress"
+      listStyleType="none"
+      width="100%"
+      justifyContent="space-between"
+      alignItems="baseline"
+    >
       <ProgressStep title="Pre-processing" stepNumber="1" status={statuses.preprocessing} />
       <ProgressLine
         prevStepStatus={statuses.preprocessing}

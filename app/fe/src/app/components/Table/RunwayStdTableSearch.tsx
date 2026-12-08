@@ -42,6 +42,7 @@ export const RunwayStdTableSearch: ChakraComponent<'div', { debounce?: number }>
         borderColor="blue.50-40"
         _focus={{
           borderColor: 'blue.50-40', // TODO: this overrides defaults from formThemes... we should better encapsulate those defaults (e.g. in a variant)
+          boxShadow: 'outline', // outside a FormControl, nothing else shows focus
         }}
         _hover={{
           borderColor: 'blue.50-40',

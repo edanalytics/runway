@@ -10,6 +10,7 @@ import {
   ModalHeader,
   ModalOverlay,
   useDisclosure,
+  VisuallyHidden,
   VStack,
 } from '@chakra-ui/react';
 import {
@@ -93,13 +94,25 @@ export const OdsConfigsPage = () => {
               | GetOdsConfigDto
               | undefined;
             return (
-              <Box key={yearConfig.schoolYearId} maxWidth="31rem" width="100%">
-                <Box as="h2" textStyle="h2" marginBottom="300">
+              <Box
+                as="section"
+                key={yearConfig.schoolYearId}
+                maxWidth="31rem"
+                width="100%"
+                aria-labelledby={`school-year-heading-${yearConfig.schoolYearId}`}
+              >
+                <Box
+                  as="h2"
+                  id={`school-year-heading-${yearConfig.schoolYearId}`}
+                  textStyle="h2"
+                  marginBottom="300"
+                >
                   {yearConfig.startYear} - {yearConfig.endYear} school year
                 </Box>
                 {yearConfig.sendToOds ? (
                   <OdsYearContent
                     odsConfig={odsConfig}
+                    schoolYearLabel={`${yearConfig.startYear} to ${yearConfig.endYear} school year`}
                     onDelete={() => odsConfig && confirmDelete(yearConfig, odsConfig)}
                   />
                 ) : (
@@ -151,9 +164,11 @@ export const OdsConfigsPage = () => {
 
 const OdsYearContent = ({
   odsConfig,
+  schoolYearLabel,
   onDelete,
 }: {
   odsConfig: GetOdsConfigDto | undefined;
+  schoolYearLabel: string;
   onDelete: () => void;
 }) => {
   const testConnectionQuery = odsConfigQueries.testConnection();
@@ -170,14 +185,19 @@ const OdsYearContent = ({
   return (
     <Box layerStyle="contentBox" padding="300">
       <Box textStyle="body">updated {odsConfig.modifiedOn.toLocaleDateString()}</Box>
-      <Box textStyle="h5" marginBottom="300">
+      <Box as="h3" textStyle="h5" marginBottom="300">
         {odsConfig.host}
       </Box>
       <HStack marginBottom="300" gap="200">
-        <Box bg={verified ? 'green.300' : 'pink.400'} borderRadius="20px" padding="100">
+        <Box
+          bg={verified ? 'green.300' : 'pink.400'}
+          borderRadius="20px"
+          padding="100"
+          aria-hidden="true"
+        >
           {verified ? <IconCheckmark /> : <IconExclamation />}
         </Box>
-        <Box textStyle="h6" textColor="green.50">
+        <Box textStyle="h6" textColor="green.50" role="status">
           {verified ? 'verified' : 'failed verification'}{' '}
           {odsConfig.lastUseOn?.toLocaleDateString()}
         </Box>
@@ -189,6 +209,7 @@ const OdsYearContent = ({
           isDisabled={testConnectionQuery.isPending}
         >
           refresh
+          <VisuallyHidden> verification for {odsConfig.host}</VisuallyHidden>
         </Button>
       </HStack>
       <HStack justifyContent="space-between">
@@ -201,8 +222,13 @@ const OdsYearContent = ({
           gap="200"
           onClick={onDelete}
         >
-          <IconTrash />
-          <Box>delete</Box>
+          <Box aria-hidden="true" display="flex">
+            <IconTrash />
+          </Box>
+          <Box>
+            delete
+            <VisuallyHidden> ODS configuration for {schoolYearLabel}</VisuallyHidden>
+          </Box>
         </HStack>
         <HStack
           as={RouterLink}
@@ -212,8 +238,13 @@ const OdsYearContent = ({
           padding="200"
           gap="200"
         >
-          <IconPencil />
-          <Box>view / edit</Box>
+          <Box aria-hidden="true" display="flex">
+            <IconPencil />
+          </Box>
+          <Box>
+            view / edit
+            <VisuallyHidden> ODS configuration for {schoolYearLabel}</VisuallyHidden>
+          </Box>
         </HStack>
       </HStack>
     </Box>
@@ -239,6 +270,7 @@ const RosterYearContent = ({ hasRoster }: { hasRoster: boolean }) => {
             borderRadius="20px"
             padding="100"
             flexShrink={0}
+            aria-hidden="true"
           >
             {hasRoster ? <IconCheckmark /> : <IconExclamation />}
           </Box>

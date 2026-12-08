@@ -7,6 +7,7 @@ import {
   PopoverContent,
   PopoverTrigger,
   Spinner,
+  VisuallyHidden,
   useDisclosure,
 } from '@chakra-ui/react';
 import { GetJobDto, TJobDisplayStatus } from '@edanalytics/models';
@@ -77,7 +78,7 @@ const Status = ({
   const { label, textColor, icon, iconBg } = statusDisplayConfig[status];
   return (
     <HStack textColor={textColor}>
-      <Box bg={iconBg} padding="100" borderRadius="22px">
+      <Box bg={iconBg} padding="100" borderRadius="22px" aria-hidden="true">
         {icon}
       </Box>
       <Box textStyle="h6">{label}</Box>
@@ -119,6 +120,7 @@ const ChangeableStatus = ({ job }: { job: GetJobDto }) => {
           minW="14rem" // "complete with errors" takes up ~14rem. We start with that width so that if we change to that status, we don't get shifting
         >
           <Status status={status} allowChange={true} />
+          <VisuallyHidden>, change status</VisuallyHidden>
         </Button>
       </PopoverTrigger>
       <PopoverContent bg="transparent" border="none" w="fit-content" top="-0.5rem">
@@ -129,13 +131,13 @@ const ChangeableStatus = ({ job }: { job: GetJobDto }) => {
             variant="unstyled"
             w="100%"
             h="fit-content"
-            aria-label="resolve job"
             isDisabled={putResolve.isPending}
             onClick={() => {
               putResolve.mutate({ isResolved: !job.isResolved });
               onClose();
             }}
           >
+            <VisuallyHidden>mark job as </VisuallyHidden>
             <Status status={alternateStatus} allowChange={false} />
           </Button>
         </Box>

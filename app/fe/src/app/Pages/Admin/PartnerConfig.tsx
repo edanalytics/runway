@@ -211,7 +211,7 @@ export const PartnerConfig = () => {
   return (
     <VStack align="stretch" gap="200" mt="500">
       <HStack justify="space-between" align="baseline">
-        <Box as="h3" textStyle="h3">
+        <Box as="h2" textStyle="h3">
           partner-wide configuration
         </Box>
         {!isEditing && (
@@ -229,7 +229,9 @@ export const PartnerConfig = () => {
         )}
       </HStack>
 
-      {generalError && <RunwayErrorBox message={generalError} showButton={false} mb="300" />}
+      {generalError && (
+        <RunwayErrorBox message={generalError} showButton={false} mb="300" role="alert" />
+      )}
 
       {/* One grid for both settings, so their controls line up: label, control,
           connection status, then the help text on its own row below. Labels wrap

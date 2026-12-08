@@ -1,4 +1,4 @@
-import { extendTheme } from '@chakra-ui/react';
+import { extendTheme, StyleFunctionProps } from '@chakra-ui/react';
 import { theme as base } from '@edanalytics/common-ui';
 import { formThemes } from './formThemes';
 import { tableThemes } from './tableThemes';
@@ -59,6 +59,12 @@ export const theme = extendTheme({
       700: '#0B236B',
     },
   },
+  shadows: {
+    ...base.shadows,
+    // Two-tone focus ring: dark inner, light outer, so it shows on dark pages and on light surfaces
+    // and never reads as one of the app's borders (e.g. the 4px blue.500 `blueOutline`).
+    outline: '0 0 0 2px var(--chakra-colors-blue-800), 0 0 0 4px var(--chakra-colors-green-100)',
+  },
   space: {
     100: '0.25rem',
     200: '0.5rem',
@@ -89,6 +95,8 @@ export const theme = extendTheme({
       borderWidth: '0px',
       borderColor: 'blue.50-40',
       boxShadow: '0px 0px 2px 0px #ECFBFF',
+      // The resting shadow would otherwise beat the global focus ring on scrollable content boxes
+      _focusVisible: { boxShadow: 'outline' },
     },
   },
   textStyles: {
@@ -165,5 +173,33 @@ export const theme = extendTheme({
     Input: formThemes.Input,
     FormError: formThemes.FormError,
     Table: tableThemes.Table,
+  },
+  styles: {
+    // `base.styles.global` is a function once common-ui's theme has been merged over Chakra's defaults,
+    // so it is called here to keep its rules (placeholder, collapse overflow, body) alongside ours.
+    global: (props: StyleFunctionProps) => ({
+      ...(typeof base.styles.global === 'function'
+        ? base.styles.global(props)
+        : base.styles.global),
+      // Gives the ring to focusable elements Chakra doesn't style (router links, scrollable containers, tab panels).
+      // Component focus styles win: their selectors are more specific, and global styles load first.
+      // The outline is transparent so forced-colors mode, which drops box-shadow, still draws one.
+      '*:focus-visible': {
+        outline: '2px solid transparent',
+        boxShadow: 'outline',
+      },
+      // Chakra Button, Link, Tab and MenuItem set `outline: none`, and forced-colors mode drops their box-shadow ring.
+      // `!important` is scoped to forced-colors mode only, so the system color is drawn there and nowhere else.
+      // The skip link's target, <main>, keeps its focus reset.
+      '@media (forced-colors: active)': {
+        '*:focus-visible:not(#main-content)': {
+          outline: '2px solid !important',
+        },
+      },
+      // react-select's inner input sits in a control that already shows its own focus treatment
+      'input[role="combobox"]:focus-visible': {
+        boxShadow: 'none',
+      },
+    }),
   },
 });
