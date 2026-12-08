@@ -1,7 +1,7 @@
 import { Box, Button, HStack, Highlight, Spacer, Spinner, Switch, VStack } from '@chakra-ui/react';
 import { GetJobDto, GetRunDto } from '@edanalytics/models';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { getJobLogs } from '../../../api/queries/job.queries';
 import { isRedundantLastPage } from './jobLogPages';
 import { RunwaySearchInput } from '../../../components/RunwaySearchInput';
@@ -18,7 +18,15 @@ const linkProps = { variant: 'link', textStyle: 'button', textColor: 'green.100'
 
 const isRunComplete = (run: GetRunDto) => run.status === 'success' || run.status === 'error';
 
-const LogLines = ({ jobId, run }: { jobId: number; run: GetRunDto }) => {
+const LogLines = ({
+  jobId,
+  run,
+  focusToggle,
+}: {
+  jobId: number;
+  run: GetRunDto;
+  focusToggle: () => void;
+}) => {
   const logsQuery = getJobLogs(jobId.toString(), run.id);
   const isComplete = isRunComplete(run);
   const queryClient = useQueryClient();
@@ -87,16 +95,33 @@ const LogLines = ({ jobId, run }: { jobId: number; run: GetRunDto }) => {
     return (
       <HStack gap="300" textStyle="body">
         {notFound ? (
-          <Box opacity="0.6">
+          <Box role="status" opacity="0.6">
             {isComplete
               ? 'no executor logs were found for this run'
               : "no logs yet: the executor hasn't started writing them"}
           </Box>
         ) : (
-          <Box textColor="pink.100">error loading logs</Box>
+          <Box role="status" textColor="pink.100">
+            error loading logs
+          </Box>
         )}
         {!(notFound && isComplete) && (
-          <Button {...linkProps} isLoading={isRefetching} onClick={() => refetch()}>
+          // aria-disabled rather than isLoading, so the pressed button keeps focus. A retry that
+          // loads the lines unmounts it, so focus moves to the run's toggle.
+          <Button
+            {...linkProps}
+            aria-disabled={isRefetching || undefined}
+            rightIcon={isRefetching ? <Spinner size="xs" /> : undefined}
+            onClick={async () => {
+              if (isRefetching) {
+                return;
+              }
+              const result = await refetch();
+              if (result.data) {
+                focusToggle();
+              }
+            }}
+          >
             {notFound ? 'check again' : 'try again'}
           </Button>
         )}
@@ -142,7 +167,7 @@ const LogLines = ({ jobId, run }: { jobId: number; run: GetRunDto }) => {
         </HStack>
       )}
       <HStack gap="300" textStyle="body">
-        <Box opacity="0.6">
+        <Box role="status" opacity="0.6">
           {!events.length
             ? 'no log events'
             : query
@@ -152,11 +177,11 @@ const LogLines = ({ jobId, run }: { jobId: number; run: GetRunDto }) => {
         <Spacer />
         {/* A failed load or check keeps the lines already loaded; the link below retries it */}
         {error ? (
-          <Box textColor="pink.100">
+          <Box role="status" textColor="pink.100">
             {atEnd ? "couldn't check for new lines" : "couldn't load more lines"}
           </Box>
         ) : (
-          <Box opacity="0.6">
+          <Box role="status" opacity="0.6">
             {!atEnd
               ? 'more lines not loaded yet'
               : isComplete
@@ -167,14 +192,27 @@ const LogLines = ({ jobId, run }: { jobId: number; run: GetRunDto }) => {
         {cursorRejected && (
           <Button
             {...linkProps}
-            onClick={() => queryClient.resetQueries({ queryKey: logsQuery.queryKey })}
+            onClick={() => {
+              // Resetting unmounts this button, so move focus off it first
+              focusToggle();
+              queryClient.resetQueries({ queryKey: logsQuery.queryKey });
+            }}
           >
             reload from start
           </Button>
         )}
         {/* Offered at the end for finished jobs too: background matching keeps logging after the run is done */}
         {hasNextPage && (
-          <Button {...linkProps} isLoading={isFetchingNextPage} onClick={fetchMore}>
+          <Button
+            {...linkProps}
+            aria-disabled={isFetchingNextPage || undefined}
+            rightIcon={isFetchingNextPage ? <Spinner size="xs" /> : undefined}
+            onClick={() => {
+              if (!isFetchingNextPage) {
+                fetchMore();
+              }
+            }}
+          >
             {atEnd ? 'check for new lines' : 'load more'}
           </Button>
         )}
@@ -183,6 +221,9 @@ const LogLines = ({ jobId, run }: { jobId: number; run: GetRunDto }) => {
         <Box
           ref={logBox}
           as="pre"
+          tabIndex={0}
+          role="region"
+          aria-label={`log lines, run started ${run.createdOn.toLocaleString()}`}
           maxHeight="40rem"
           overflow="auto"
           padding="300"
@@ -226,18 +267,29 @@ const RunLogs = ({
 }) => {
   // Logs come from CloudWatch, so only fetch them when someone asks
   const [isOpen, setIsOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const labelId = useId();
+  const logsId = useId();
 
   return (
-    <VStack width="100%" alignItems="stretch" gap="300">
+    <VStack width="100%" alignItems="stretch" gap="300" role="group" aria-labelledby={labelId}>
       <HStack gap="300" textStyle="body">
-        <Box textStyle="bodyBold">run started {run.createdOn.toLocaleString()}</Box>
+        <Box id={labelId} textStyle="bodyBold">
+          run started {run.createdOn.toLocaleString()}
+        </Box>
         {isLatest && <Box opacity="0.6">latest run</Box>}
         {run.kind === 'send' && <Box opacity="0.6">send run</Box>}
         {/* The run records its ECS task once the task launches. Runs without one predate that,
             ran locally, or failed to launch; a starting run gets one shortly, and the job
             refetches as it moves through its stages. */}
         {run.hasEcsTask ? (
-          <Button {...linkProps} onClick={() => setIsOpen((open) => !open)}>
+          <Button
+            {...linkProps}
+            ref={toggle}
+            aria-expanded={isOpen}
+            aria-controls={logsId}
+            onClick={() => setIsOpen((open) => !open)}
+          >
             {isOpen ? 'hide logs' : 'show logs'}
           </Button>
         ) : (
@@ -248,7 +300,9 @@ const RunLogs = ({
           </Box>
         )}
       </HStack>
-      {isOpen && <LogLines jobId={jobId} run={run} />}
+      <Box id={logsId}>
+        {isOpen && <LogLines jobId={jobId} run={run} focusToggle={() => toggle.current?.focus()} />}
+      </Box>
     </VStack>
   );
 };
