@@ -3,7 +3,6 @@ import { GetJobDto, GetRunDto } from '@edanalytics/models';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { getJobLogs } from '../../../api/queries/job.queries';
-import { isRedundantLastPage } from './jobLogPages';
 import { RunwaySearchInput } from '../../../components/RunwaySearchInput';
 
 const switchSx = {
@@ -16,8 +15,6 @@ const switchSx = {
 
 const linkProps = { variant: 'link', textStyle: 'button', textColor: 'green.100' } as const;
 
-const isRunComplete = (run: GetRunDto) => run.status === 'success' || run.status === 'error';
-
 const LogLines = ({
   jobId,
   run,
@@ -28,7 +25,7 @@ const LogLines = ({
   focusToggle: () => void;
 }) => {
   const logsQuery = getJobLogs(jobId.toString(), run.id);
-  const isComplete = isRunComplete(run);
+  const isComplete = run.isComplete;
   const queryClient = useQueryClient();
   const {
     data,
@@ -42,6 +39,7 @@ const LogLines = ({
     refetch,
     isRefetching,
   } = useInfiniteQuery(logsQuery);
+  const statusCode = (error as { statusCode?: number } | null)?.statusCode;
   const [wrapLines, setWrapLines] = useState(true);
   const [newestFirst, setNewestFirst] = useState(false);
   const [search, setSearch] = useState<string | undefined>();
@@ -72,18 +70,6 @@ const LogLines = ({
     logBox.current?.scrollTo({ top: 0 });
   }, [query, newestFirst]);
 
-  const fetchMore = async () => {
-    const result = await fetchNextPage();
-    if (result.isError) {
-      return;
-    }
-    if (isRedundantLastPage(result.data?.pages ?? [])) {
-      queryClient.setQueryData(logsQuery.queryKey, (old) =>
-        old ? { pages: old.pages.slice(0, -1), pageParams: old.pageParams.slice(0, -1) } : old
-      );
-    }
-  };
-
   if (isPending) {
     return <Spinner size="md" color="blue.50" speed="0.75s" />;
   }
@@ -91,7 +77,7 @@ const LogLines = ({
   if (!data) {
     // The API answers 404 when the stream doesn't exist: the container hasn't written to it
     // yet, or it never did, or retention has expired it
-    const notFound = (error as { statusCode?: number } | null)?.statusCode === 404;
+    const notFound = statusCode === 404;
     return (
       <HStack gap="300" textStyle="body">
         {notFound ? (
@@ -131,8 +117,7 @@ const LogLines = ({
 
   // The API answers 400 when it rejects the cursor (for example, an expired one), and
   // retrying it would fail the same way. The loaded lines stay; reloading is the reader's call.
-  const cursorRejected =
-    isFetchNextPageError && (error as { statusCode?: number } | null)?.statusCode === 400;
+  const cursorRejected = isFetchNextPageError && statusCode === 400;
   const atEnd = data.pages[data.pages.length - 1].atEnd || !hasNextPage;
   const checkedAt = new Date(dataUpdatedAt).toLocaleTimeString();
 
@@ -209,7 +194,7 @@ const LogLines = ({
             rightIcon={isFetchingNextPage ? <Spinner size="xs" /> : undefined}
             onClick={() => {
               if (!isFetchingNextPage) {
-                fetchMore();
+                fetchNextPage();
               }
             }}
           >
@@ -294,7 +279,7 @@ const RunLogs = ({
           </Button>
         ) : (
           <Box opacity="0.6">
-            {isRunComplete(run)
+            {run.isComplete
               ? "logs aren't available for this run"
               : 'no logs yet: the run is starting'}
           </Box>

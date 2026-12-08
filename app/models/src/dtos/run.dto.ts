@@ -44,6 +44,11 @@ export class GetRunDto
   @Expose()
   @Transform(({ obj }) => !!obj.ecsTaskArn || !!obj.hasEcsTask)
   hasEcsTask: boolean;
+
+  /** Whether the run has reached a final status. */
+  get isComplete() {
+    return this.status === 'success' || this.status === 'error';
+  }
 }
 
 export class UnmatchedStudentsInfoDto {
