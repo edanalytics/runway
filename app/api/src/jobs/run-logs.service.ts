@@ -24,7 +24,8 @@ const PAGE_SIZE = 10000;
 // short pages indefinitely.
 const MAX_REQUESTS_PER_PAGE = 5;
 // Bounds the whole page, SDK retries included, so a slow CloudWatch fails the
-// request rather than hanging it. Up to five full 10,000-event reads at a few
+// request rather than hanging it. Up to five requests, each capped at
+// CloudWatch's 1 MB, filling a page of at most 10,000 events at a few
 // seconds each, and well under the load balancer's 60s idle timeout. The SDK's
 // retry backoff doesn't observe the signal, so a page can outlast the bound by
 // the backoff delay.

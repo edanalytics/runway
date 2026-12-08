@@ -91,26 +91,24 @@ const LogLines = ({
             error loading logs
           </Box>
         )}
-        {!(notFound && isComplete) && (
-          // aria-disabled rather than isLoading, so the pressed button keeps focus. A retry that
-          // loads the lines unmounts it, so focus moves to the run's toggle.
-          <Button
-            {...linkProps}
-            aria-disabled={isRefetching || undefined}
-            rightIcon={isRefetching ? <Spinner size="xs" /> : undefined}
-            onClick={async () => {
-              if (isRefetching) {
-                return;
-              }
-              const result = await refetch();
-              if (result.data) {
-                focusToggle();
-              }
-            }}
-          >
-            {notFound ? 'check again' : 'try again'}
-          </Button>
-        )}
+        {/* aria-disabled rather than isLoading, so the pressed button keeps focus. A retry that
+            loads the lines unmounts it, so focus moves to the run's toggle. */}
+        <Button
+          {...linkProps}
+          aria-disabled={isRefetching || undefined}
+          rightIcon={isRefetching ? <Spinner size="xs" /> : undefined}
+          onClick={async () => {
+            if (isRefetching) {
+              return;
+            }
+            const result = await refetch();
+            if (result.data) {
+              focusToggle();
+            }
+          }}
+        >
+          {notFound ? 'check again' : 'try again'}
+        </Button>
       </HStack>
     );
   }
@@ -264,8 +262,8 @@ const RunLogs = ({
         </Box>
         {isLatest && <Box opacity="0.6">latest run</Box>}
         {run.kind === 'send' && <Box opacity="0.6">send run</Box>}
-        {/* A run records its ECS task once the task launches (see GetRunDto.hasEcsTask), so a
-            starting run gets one shortly; the job refetches as it moves through its stages. */}
+        {/* A run records its ECS task when it launches (see GetRunDto.hasEcsTask). A page that
+            loaded the job in the moment before then can need a reload to show the toggle. */}
         {run.hasEcsTask ? (
           <Button
             {...linkProps}
