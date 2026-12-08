@@ -32,10 +32,6 @@ export class GetRunDto
   @Expose()
   kind: RunKind;
 
-  //not exposed
-  ecsTaskArn: string | null;
-  taskSize: string | null;
-
   /**
    * Whether the run recorded the ECS task its executor logs are found by, without exposing the
    * ARN. Runs from before the task was recorded, and local runs, have none. As with
@@ -49,6 +45,10 @@ export class GetRunDto
   get isComplete() {
     return this.status === 'success' || this.status === 'error';
   }
+
+  //not exposed
+  ecsTaskArn: string | null;
+  taskSize: string | null;
 }
 
 export class UnmatchedStudentsInfoDto {
