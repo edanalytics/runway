@@ -812,7 +812,10 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual(logs);
-      expect(getLogsMock).toHaveBeenCalledWith(jobA.id, jobA.runs[0].id, 'f/1');
+      expect(getLogsMock).toHaveBeenCalledWith(
+        { ecsTaskArn: jobA.runs[0].ecsTaskArn, taskSize: jobA.runs[0].taskSize },
+        'f/1'
+      );
     });
 
     it.each([

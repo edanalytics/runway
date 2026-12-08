@@ -316,15 +316,21 @@ export class JobsController {
     if (cursor !== undefined && (typeof cursor !== 'string' || cursor === '')) {
       throw new BadRequestException('cursor must be a single, non-empty string');
     }
-    const result = await this.runLogsService.getLogs(jobId, runId, cursor);
+    // The guards admitted the job, not the run, so scoping by job is the authorization check
+    const run = await this.prisma.run.findFirst({
+      where: { id: runId, jobId },
+      select: { ecsTaskArn: true, taskSize: true },
+    });
+    if (!run) {
+      throw new NotFoundException(`Run ${runId} not found for job ${jobId}`);
+    }
+    const result = await this.runLogsService.getLogs(run, cursor);
     if (result.status === 'SUCCESS') {
       return toGetRunLogsDto(result.data);
     }
     switch (result.code) {
       case 'INVALID_CURSOR':
         throw new BadRequestException(`Invalid cursor for run ${runId} of job ${jobId}`);
-      case 'NO_RUN':
-        throw new NotFoundException(`Run ${runId} not found for job ${jobId}`);
       case 'NO_TASK':
         throw new NotFoundException(`No executor task recorded for run ${runId} of job ${jobId}`);
       case 'STREAM_NOT_FOUND':

@@ -1,5 +1,5 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
-import type { Job, PrismaClient, Run } from '@prisma/client';
+import { Injectable, Logger } from '@nestjs/common';
+import type { Run } from '@prisma/client';
 import {
   CloudWatchLogsClient,
   GetLogEventsCommand,
@@ -8,7 +8,6 @@ import {
   ResourceNotFoundException,
 } from '@aws-sdk/client-cloudwatch-logs';
 import { GetRunLogEventDto, GetRunLogsDto } from '@edanalytics/models';
-import { PRISMA_READ_ONLY } from '../database';
 import { AppConfigService } from '../config/app-config.service';
 import {
   executorLogGroupName,
@@ -33,7 +32,7 @@ const PAGE_DEADLINE_MS = 15000;
 
 export type GetRunLogsResult =
   | { status: 'SUCCESS'; data: GetRunLogsDto }
-  | { status: 'ERROR'; code: 'NO_RUN' | 'NO_TASK' | 'STREAM_NOT_FOUND' | 'INVALID_CURSOR' };
+  | { status: 'ERROR'; code: 'NO_TASK' | 'STREAM_NOT_FOUND' | 'INVALID_CURSOR' };
 
 @Injectable()
 export class RunLogsService {
@@ -45,10 +44,7 @@ export class RunLogsService {
     ): Promise<GetLogEventsCommandOutput>;
   };
 
-  constructor(
-    @Inject(PRISMA_READ_ONLY) private readonly prisma: PrismaClient,
-    private readonly appConfig: AppConfigService
-  ) {
+  constructor(private readonly appConfig: AppConfigService) {
     const localLogs = this.appConfig.get('LOCAL_EXECUTOR_LOGS');
     if (localLogs && !this.appConfig.isDevEnvironment()) {
       this.logger.warn(`LOCAL_EXECUTOR_LOGS=${localLogs} is set but NODE_ENV is not "development"`);
@@ -59,20 +55,15 @@ export class RunLogsService {
         : new CloudWatchLogsClient({ region: this.appConfig.get('AWS_REGION') });
   }
 
-  // Executor logs for one of the job's runs, oldest first. Pass the returned
+  // Executor logs for a run's task, oldest first. The caller must already have
+  // checked that the run belongs to a job the user may read. Pass the returned
   // cursor back to get the next page. atEnd marks the current end of the
   // stream; while the executor is still writing, the cursor picks up lines
   // written since.
-  async getLogs(jobId: Job['id'], runId: Run['id'], cursor?: string): Promise<GetRunLogsResult> {
-    // The caller is authorized for the job, so the run must be one of its own
-    const run = await this.prisma.run.findFirst({
-      where: { id: runId, jobId },
-      select: { ecsTaskArn: true, taskSize: true },
-    });
-    if (!run) {
-      return { status: 'ERROR', code: 'NO_RUN' };
-    }
-
+  async getLogs(
+    run: Pick<Run, 'ecsTaskArn' | 'taskSize'>,
+    cursor?: string
+  ): Promise<GetRunLogsResult> {
     if (!run.ecsTaskArn || !isExecutorTaskSize(run.taskSize)) {
       return { status: 'ERROR', code: 'NO_TASK' };
     }

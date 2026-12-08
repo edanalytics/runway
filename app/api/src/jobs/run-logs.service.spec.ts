@@ -4,7 +4,6 @@ import {
   InvalidParameterException,
   ResourceNotFoundException,
 } from '@aws-sdk/client-cloudwatch-logs';
-import { PrismaClient } from '@prisma/client';
 import { AppConfigService } from '../config/app-config.service';
 import { RunLogsService } from './run-logs.service';
 import { MockExecutorLogsClient } from './run-logs.mock-client';
@@ -12,7 +11,8 @@ import { MockExecutorLogsClient } from './run-logs.mock-client';
 describe('RunLogsService', () => {
   const ecsTaskArn = 'arn:aws:ecs:us-east-2:123456789012:task/env-cluster/abc123';
 
-  let findFirst: jest.Mock;
+  const largeRun = { ecsTaskArn, taskSize: 'large' };
+
   let logsSend: jest.Mock;
   let service: RunLogsService;
 
@@ -24,14 +24,10 @@ describe('RunLogsService', () => {
   const requestedLimits = () => logsSend.mock.calls.map(([command]) => command.input.limit);
 
   beforeEach(() => {
-    findFirst = jest.fn().mockResolvedValue({ ecsTaskArn, taskSize: 'large' });
     const appConfig = {
       get: jest.fn((key: string) => ({ ENVLABEL: 'env', AWS_REGION: 'us-east-2' }[key])),
     };
-    service = new RunLogsService(
-      { run: { findFirst } } as unknown as PrismaClient,
-      appConfig as unknown as AppConfigService
-    );
+    service = new RunLogsService(appConfig as unknown as AppConfigService);
     logsSend = jest.fn();
     (service as any).logsClient.send = logsSend;
   });
@@ -39,7 +35,7 @@ describe('RunLogsService', () => {
   it('reads the stream the awslogs driver wrote for the run’s task and size', async () => {
     logsSend.mockResolvedValue(page('f/1', ['hello']));
 
-    await service.getLogs(1, 10);
+    await service.getLogs(largeRun);
 
     expect(logsSend.mock.calls[0][0].input).toMatchObject({
       logGroupName: '/ecs/JobExecutorLarge-env',
@@ -53,16 +49,14 @@ describe('RunLogsService', () => {
     { description: 'no task size', run: { ecsTaskArn, taskSize: null } },
     { description: 'an unrecognized task size', run: { ecsTaskArn, taskSize: 'huge' } },
   ])('returns NO_TASK for a run with $description', async ({ run }) => {
-    findFirst.mockResolvedValue(run);
-
-    await expect(service.getLogs(1, 10)).resolves.toEqual({ status: 'ERROR', code: 'NO_TASK' });
+    await expect(service.getLogs(run)).resolves.toEqual({ status: 'ERROR', code: 'NO_TASK' });
   });
 
   it('returns a full page without checking for the end', async () => {
     const messages = Array.from({ length: 10000 }, (_, i) => `line ${i}`);
     logsSend.mockResolvedValueOnce(page('f/2', messages));
 
-    const result = await service.getLogs(1, 10, 'f/1');
+    const result = await service.getLogs(largeRun, 'f/1');
 
     expect(requestedTokens()).toEqual(['f/1']);
     expect(result).toMatchObject({ data: { nextCursor: 'f/2', atEnd: false } });
@@ -72,7 +66,7 @@ describe('RunLogsService', () => {
   it('fills a short page until CloudWatch reports the end, then returns a cursor for later lines', async () => {
     logsSend.mockResolvedValueOnce(page('f/2', ['one', 'two'])).mockResolvedValueOnce(page('f/2'));
 
-    const result = await service.getLogs(1, 10, 'f/1');
+    const result = await service.getLogs(largeRun, 'f/1');
 
     expect(requestedTokens()).toEqual(['f/1', 'f/2']);
     expect(requestedLimits()).toEqual([10000, 9998]);
@@ -92,7 +86,7 @@ describe('RunLogsService', () => {
   it('reports the end with the same cursor when no lines have been written since', async () => {
     logsSend.mockResolvedValueOnce(page('f/1'));
 
-    await expect(service.getLogs(1, 10, 'f/1')).resolves.toEqual({
+    await expect(service.getLogs(largeRun, 'f/1')).resolves.toEqual({
       status: 'SUCCESS',
       data: { events: [], nextCursor: 'f/1', atEnd: true },
     });
@@ -102,7 +96,7 @@ describe('RunLogsService', () => {
   it('reports the end at the caller’s cursor when CloudWatch returns no token', async () => {
     logsSend.mockResolvedValueOnce(page(undefined, ['one']));
 
-    await expect(service.getLogs(1, 10, 'f/1')).resolves.toEqual({
+    await expect(service.getLogs(largeRun, 'f/1')).resolves.toEqual({
       status: 'SUCCESS',
       data: { events: [{ timestamp: 1000, message: 'one' }], nextCursor: 'f/1', atEnd: true },
     });
@@ -116,7 +110,7 @@ describe('RunLogsService', () => {
       .mockResolvedValueOnce(page('f/3', ['found']))
       .mockResolvedValueOnce(page('f/3'));
 
-    const result = await service.getLogs(1, 10);
+    const result = await service.getLogs(largeRun);
 
     expect(requestedTokens()).toEqual([undefined, 'f/1', 'f/2', 'f/3']);
     expect(result).toEqual({
@@ -129,7 +123,7 @@ describe('RunLogsService', () => {
     let n = 0;
     logsSend.mockImplementation(async () => page(`f/${++n}`, ['more']));
 
-    const result = await service.getLogs(1, 10);
+    const result = await service.getLogs(largeRun);
 
     expect(logsSend).toHaveBeenCalledTimes(5);
     expect(result).toMatchObject({ data: { nextCursor: 'f/5', atEnd: false } });
@@ -143,7 +137,7 @@ describe('RunLogsService', () => {
       })
     );
 
-    await expect(service.getLogs(1, 10)).resolves.toEqual({
+    await expect(service.getLogs(largeRun)).resolves.toEqual({
       status: 'ERROR',
       code: 'STREAM_NOT_FOUND',
     });
@@ -154,7 +148,7 @@ describe('RunLogsService', () => {
       new InvalidParameterException({ message: 'bad token', $metadata: {} })
     );
 
-    await expect(service.getLogs(1, 10, 'not-a-token')).resolves.toEqual({
+    await expect(service.getLogs(largeRun, 'not-a-token')).resolves.toEqual({
       status: 'ERROR',
       code: 'INVALID_CURSOR',
     });
@@ -165,7 +159,7 @@ describe('RunLogsService', () => {
       new InvalidParameterException({ message: 'bad group', $metadata: {} })
     );
 
-    await expect(service.getLogs(1, 10)).rejects.toThrow('bad group');
+    await expect(service.getLogs(largeRun)).rejects.toThrow('bad group');
   });
 
   it('throws when CloudWatch rejects a token it issued itself, after the caller’s cursor was accepted', async () => {
@@ -175,13 +169,13 @@ describe('RunLogsService', () => {
         new InvalidParameterException({ message: 'bad group', $metadata: {} })
       );
 
-    await expect(service.getLogs(1, 10, 'f/0')).rejects.toThrow('bad group');
+    await expect(service.getLogs(largeRun, 'f/0')).rejects.toThrow('bad group');
   });
 
   it('bounds every request of a page by one deadline', async () => {
     logsSend.mockResolvedValueOnce(page('f/1', ['a'])).mockResolvedValueOnce(page('f/1'));
 
-    await service.getLogs(1, 10);
+    await service.getLogs(largeRun);
 
     const signals = logsSend.mock.calls.map(([, options]) => options.abortSignal);
     expect(signals).toHaveLength(2);
@@ -192,7 +186,7 @@ describe('RunLogsService', () => {
   it('throws other CloudWatch errors', async () => {
     logsSend.mockRejectedValue(new Error('AccessDeniedException'));
 
-    await expect(service.getLogs(1, 10)).rejects.toThrow('AccessDeniedException');
+    await expect(service.getLogs(largeRun)).rejects.toThrow('AccessDeniedException');
   });
 
   it('has the mock reject a cursor it did not issue, as CloudWatch does', async () => {
@@ -222,10 +216,7 @@ describe('RunLogsService', () => {
         get: jest.fn((key: string) => ({ LOCAL_EXECUTOR_LOGS: mockSetting }[key])),
         isDevEnvironment: () => isDev,
       };
-      const selected = new RunLogsService(
-        {} as PrismaClient,
-        appConfig as unknown as AppConfigService
-      );
+      const selected = new RunLogsService(appConfig as unknown as AppConfigService);
 
       expect((selected as any).logsClient).toBeInstanceOf(client);
     }
