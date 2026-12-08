@@ -1,5 +1,5 @@
 -- Point every run of the most recently run local jobs at the mock executor
--- logs (LOCAL_EXECUTOR_LOGS=mock, see api/src/jobs/run-logs.mock-client.ts).
+-- logs (LOCAL_EXECUTOR_LOGS=mock, see api/src/earthbeam/executor/executor-logs.mock-client.ts).
 -- Scenarios follow each run's status. Older jobs are left alone, so they
 -- still show the "logs aren't available" case. Safe to re-run.
 -- Run from app/ via: docker compose -f api/docker-compose.yml exec -T db bash -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < api/mock-executor-logs.sql

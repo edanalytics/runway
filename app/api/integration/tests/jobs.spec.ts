@@ -28,7 +28,7 @@ import {
 } from 'models/src/dtos/job.dto';
 import { withoutPrivilege } from '../helpers/without-privilege';
 import { FileService } from 'api/src/files/file.service';
-import { RunLogsService } from 'api/src/jobs/run-logs.service';
+import { ExecutorLogsService } from 'api/src/earthbeam/executor/executor-logs.service';
 import { ExecutorAwsService } from 'api/src/earthbeam/executor/executor.aws.service';
 import { noStudentsToMatch } from 'api/src/jobs/student-match-review.service';
 import { seedJob } from '../factories/job-factory';
@@ -697,7 +697,7 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
     let getLogsMock: jest.SpyInstance;
     beforeEach(() => {
       getLogsMock = jest
-        .spyOn(RunLogsService.prototype, 'getLogs')
+        .spyOn(ExecutorLogsService.prototype, 'getLogs')
         .mockResolvedValue({ status: 'SUCCESS', data: logs });
     });
 

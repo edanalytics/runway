@@ -8,13 +8,13 @@ import {
   ResourceNotFoundException,
 } from '@aws-sdk/client-cloudwatch-logs';
 import { GetRunLogEventDto, GetRunLogsDto } from '@edanalytics/models';
-import { AppConfigService } from '../config/app-config.service';
+import { AppConfigService } from '../../config/app-config.service';
 import {
   executorLogGroupName,
   executorLogStreamName,
   isExecutorTaskSize,
-} from '../earthbeam/executor/executor-task-names';
-import { MockExecutorLogsClient } from './run-logs.mock-client';
+} from './executor-task-names';
+import { MockExecutorLogsClient } from './executor-logs.mock-client';
 
 const PAGE_SIZE = 10000;
 // GetLogEvents can return short or empty pages before the end of a stream, so
@@ -30,13 +30,13 @@ const MAX_REQUESTS_PER_PAGE = 5;
 // the backoff delay.
 const PAGE_DEADLINE_MS = 15000;
 
-export type GetRunLogsResult =
+export type GetExecutorLogsResult =
   | { status: 'SUCCESS'; data: GetRunLogsDto }
   | { status: 'ERROR'; code: 'NO_TASK' | 'STREAM_NOT_FOUND' | 'INVALID_CURSOR' };
 
 @Injectable()
-export class RunLogsService {
-  private readonly logger = new Logger(RunLogsService.name);
+export class ExecutorLogsService {
+  private readonly logger = new Logger(ExecutorLogsService.name);
   private readonly logsClient: {
     send(
       command: GetLogEventsCommand,
@@ -63,7 +63,7 @@ export class RunLogsService {
   async getLogs(
     run: Pick<Run, 'ecsTaskArn' | 'taskSize'>,
     cursor?: string
-  ): Promise<GetRunLogsResult> {
+  ): Promise<GetExecutorLogsResult> {
     if (!run.ecsTaskArn || !isExecutorTaskSize(run.taskSize)) {
       return { status: 'ERROR', code: 'NO_TASK' };
     }

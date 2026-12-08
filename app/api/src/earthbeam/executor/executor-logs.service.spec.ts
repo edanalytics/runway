@@ -4,17 +4,17 @@ import {
   InvalidParameterException,
   ResourceNotFoundException,
 } from '@aws-sdk/client-cloudwatch-logs';
-import { AppConfigService } from '../config/app-config.service';
-import { RunLogsService } from './run-logs.service';
-import { MockExecutorLogsClient } from './run-logs.mock-client';
+import { AppConfigService } from '../../config/app-config.service';
+import { ExecutorLogsService } from './executor-logs.service';
+import { MockExecutorLogsClient } from './executor-logs.mock-client';
 
-describe('RunLogsService', () => {
+describe('ExecutorLogsService', () => {
   const ecsTaskArn = 'arn:aws:ecs:us-east-2:123456789012:task/env-cluster/abc123';
 
   const largeRun = { ecsTaskArn, taskSize: 'large' };
 
   let logsSend: jest.Mock;
-  let service: RunLogsService;
+  let service: ExecutorLogsService;
 
   const page = (nextForwardToken: string | undefined, messages: string[] = []) => ({
     nextForwardToken,
@@ -27,7 +27,7 @@ describe('RunLogsService', () => {
     const appConfig = {
       get: jest.fn((key: string) => ({ ENVLABEL: 'env', AWS_REGION: 'us-east-2' }[key])),
     };
-    service = new RunLogsService(appConfig as unknown as AppConfigService);
+    service = new ExecutorLogsService(appConfig as unknown as AppConfigService);
     logsSend = jest.fn();
     (service as any).logsClient.send = logsSend;
   });
@@ -216,7 +216,7 @@ describe('RunLogsService', () => {
         get: jest.fn((key: string) => ({ LOCAL_EXECUTOR_LOGS: mockSetting }[key])),
         isDevEnvironment: () => isDev,
       };
-      const selected = new RunLogsService(appConfig as unknown as AppConfigService);
+      const selected = new ExecutorLogsService(appConfig as unknown as AppConfigService);
 
       expect((selected as any).logsClient).toBeInstanceOf(client);
     }

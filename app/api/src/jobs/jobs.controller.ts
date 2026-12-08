@@ -25,7 +25,7 @@ import { ApiTags } from '@nestjs/swagger';
 import { PRISMA_APP_USER } from '../database';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { JobsService } from './jobs.service';
-import { RunLogsService } from './run-logs.service';
+import { ExecutorLogsService } from '../earthbeam/executor/executor-logs.service';
 import { FileService } from '../files/file.service';
 import { noStudentsToMatch, StudentMatchReviewService } from './student-match-review.service';
 import { StudentMatchSubmitService } from './student-match-submit.service';
@@ -108,7 +108,7 @@ export class JobsController {
   constructor(
     @Inject(PRISMA_APP_USER) private prisma: PrismaClient,
     private jobService: JobsService,
-    private runLogsService: RunLogsService,
+    private executorLogsService: ExecutorLogsService,
     private fileService: FileService,
     private studentMatchReview: StudentMatchReviewService,
     private studentMatchSubmit: StudentMatchSubmitService
@@ -324,7 +324,7 @@ export class JobsController {
     if (!run) {
       throw new NotFoundException(`Run ${runId} not found for job ${jobId}`);
     }
-    const result = await this.runLogsService.getLogs(run, cursor);
+    const result = await this.executorLogsService.getLogs(run, cursor);
     if (result.status === 'SUCCESS') {
       return toGetRunLogsDto(result.data);
     }
