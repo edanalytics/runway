@@ -1,19 +1,19 @@
+import { upperFirst } from 'lodash';
+
 // Names of the executor's ECS resources, which are defined per size in
 // cloudformation/templates/ecs.yml. Keep these in sync with that template.
 
-export const EXECUTOR_TASK_SIZES = ['small', 'medium', 'large'] as const;
-export type ExecutorTaskSize = (typeof EXECUTOR_TASK_SIZES)[number];
+const EXECUTOR_TASK_SIZES = ['small', 'medium', 'large'] as const;
+type ExecutorTaskSize = (typeof EXECUTOR_TASK_SIZES)[number];
 
 export const isExecutorTaskSize = (size: string | null): size is ExecutorTaskSize =>
   EXECUTOR_TASK_SIZES.includes(size as ExecutorTaskSize);
 
-const capitalize = (size: ExecutorTaskSize) => size[0].toUpperCase() + size.slice(1);
-
 export const executorContainerName = (envLabel: string, size: ExecutorTaskSize) =>
-  `${envLabel}-JobExecutor${capitalize(size)}`;
+  `${envLabel}-JobExecutor${upperFirst(size)}`;
 
 export const executorLogGroupName = (envLabel: string, size: ExecutorTaskSize) =>
-  `/ecs/JobExecutor${capitalize(size)}-${envLabel}`;
+  `/ecs/JobExecutor${upperFirst(size)}-${envLabel}`;
 
 // The awslogs driver names each stream {awslogs-stream-prefix}/{container}/{task id}.
 export const executorLogStreamName = (
