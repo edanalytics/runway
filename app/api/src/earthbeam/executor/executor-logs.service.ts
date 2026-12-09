@@ -7,7 +7,6 @@ import {
   InvalidParameterException,
   ResourceNotFoundException,
 } from '@aws-sdk/client-cloudwatch-logs';
-import { GetRunLogEventDto, GetRunLogsDto } from '@edanalytics/models';
 import { AppConfigService } from '../../config/app-config.service';
 import {
   executorLogGroupName,
@@ -30,8 +29,14 @@ const MAX_REQUESTS_PER_PAGE = 5;
 // the backoff delay.
 const PAGE_DEADLINE_MS = 15000;
 
+export type ExecutorLogPage = {
+  events: { timestamp: number | null; message: string }[];
+  nextCursor: string | null;
+  atEnd: boolean;
+};
+
 export type GetExecutorLogsResult =
-  | { status: 'SUCCESS'; data: GetRunLogsDto }
+  | { status: 'SUCCESS'; data: ExecutorLogPage }
   | { status: 'ERROR'; code: 'NO_TASK' | 'STREAM_NOT_FOUND' | 'INVALID_CURSOR' };
 
 @Injectable()
@@ -76,7 +81,7 @@ export class ExecutorLogsService {
     const logGroupName = executorLogGroupName(envLabel, run.taskSize);
     const logStreamName = executorLogStreamName(envLabel, run.taskSize, run.ecsTaskArn);
 
-    const events: GetRunLogEventDto[] = [];
+    const events: ExecutorLogPage['events'] = [];
     let token = cursor;
     const abortSignal = AbortSignal.timeout(PAGE_DEADLINE_MS);
     for (let i = 0; i < MAX_REQUESTS_PER_PAGE && events.length < PAGE_SIZE; i++) {
