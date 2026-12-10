@@ -1,9 +1,20 @@
-import { Box, Button, HStack, Highlight, Spacer, Spinner, Switch, VStack } from '@chakra-ui/react';
-import { GetJobDto, GetRunDto } from '@edanalytics/models';
+import {
+  Box,
+  Button,
+  Grid,
+  HStack,
+  Highlight,
+  Spacer,
+  Spinner,
+  Switch,
+  VStack,
+} from '@chakra-ui/react';
+import { getResourceErrors, getResourceSummaries, GetJobDto, GetRunDto } from '@edanalytics/models';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { getRunLogs } from '../../../api/queries/job.queries';
 import { RunwaySearchInput } from '../../../components/RunwaySearchInput';
+import { reportedSummaries } from './ResourceSummary';
 
 const switchSx = {
   '.chakra-switch__track': {
@@ -234,51 +245,105 @@ const LogLines = ({
   );
 };
 
-const RunLogs = ({
-  jobId,
-  run,
-  isLatest,
-}: {
-  jobId: number;
-  run: GetRunDto;
-  isLatest: boolean;
-}) => {
+// The run's own status, not the job's
+const runStatus = (run: GetRunDto, job: GetJobDto) => {
+  if (run.status === 'new') return { label: 'queued', glyph: null, color: 'blue.50' };
+  if (run.status === 'running') return { label: 'running', glyph: null, color: 'blue.50' };
+  if (run.status === 'error') return { label: 'error', glyph: '✕', color: 'pink.100' };
+  return getResourceErrors(run.summary, job.template.reportResources).length
+    ? { label: 'complete with errors', glyph: '⚠', color: 'pink.100' }
+    : { label: 'complete', glyph: '✓', color: 'green.100' };
+};
+
+const runSummary = (run: GetRunDto, job: GetJobDto) => {
+  const verb = job.sendToOds ? 'sent' : 'processed';
+  const parts = run.summary
+    ? reportedSummaries(getResourceSummaries(run.summary), job.template.reportResources).map(
+        ([resource, { success, failed }]) =>
+          `${success.toLocaleString()} ${resource} ${verb}` +
+          (failed > 0 ? `, ${failed.toLocaleString()} failed` : '')
+      )
+    : [];
+  const unmatched = run.unmatchedStudentsInfo?.count;
+  if (unmatched && unmatched > 0) {
+    parts.push(`${unmatched.toLocaleString()} unmatched student IDs`);
+  }
+  return parts.join(' · ');
+};
+
+// Every run's header uses these columns, so each one lines up from run to run:
+// status | kind | started | summary | logs toggle
+const headerColumns = '12rem 6rem 13rem minmax(0, 1fr) auto';
+
+const RunLogs = ({ job, run, isLatest }: { job: GetJobDto; run: GetRunDto; isLatest: boolean }) => {
   // Logs come from CloudWatch, so only fetch them when someone asks
   const [isOpen, setIsOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
-  const labelId = useId();
+  const kindId = useId();
+  const startedId = useId();
   const logsId = useId();
+  const status = runStatus(run, job);
+  const summary = runSummary(run, job);
 
   return (
-    <VStack width="100%" alignItems="stretch" gap="300" role="group" aria-labelledby={labelId}>
-      <HStack gap="300" textStyle="body">
-        <Box id={labelId} textStyle="bodyBold">
-          run started {run.createdOn.toLocaleString()}
+    <VStack
+      width="100%"
+      alignItems="stretch"
+      gap="300"
+      padding="300"
+      border="1px solid"
+      borderColor="blue.500"
+      borderRadius="8px"
+      role="group"
+      aria-labelledby={`${kindId} ${startedId}`}
+    >
+      <Grid
+        templateColumns={headerColumns}
+        columnGap="300"
+        rowGap="200"
+        alignItems="center"
+        textStyle="body"
+      >
+        <HStack gap="200" color={status.color}>
+          <Box aria-hidden width="1rem" textAlign="center" fontWeight="700">
+            {status.glyph ?? <Spinner size="xs" label="" />}
+          </Box>
+          <Box>{status.label}</Box>
+        </HStack>
+        <Box>
+          <Box id={kindId} textStyle="bodyBold">
+            {run.kind} run
+          </Box>
+          {isLatest && <Box opacity="0.6">latest run</Box>}
         </Box>
-        {isLatest && <Box opacity="0.6">latest run</Box>}
-        {run.kind === 'send' && <Box opacity="0.6">send run</Box>}
+        <Box id={startedId}>started {run.createdOn.toLocaleString()}</Box>
+        <Box>{summary}</Box>
         {/* A run records its ECS task when it launches (see GetRunDto.hasEcsTask). A page that
             loaded the job in the moment before then can need a reload to show the toggle. */}
-        {run.hasEcsTask ? (
-          <Button
-            {...linkProps}
-            ref={toggle}
-            aria-expanded={isOpen}
-            aria-controls={logsId}
-            onClick={() => setIsOpen((open) => !open)}
-          >
-            {isOpen ? 'hide logs' : 'show logs'}
-          </Button>
-        ) : (
-          <Box opacity="0.6">
-            {run.isComplete
-              ? "logs aren't available for this run"
-              : 'no logs yet: the run is starting'}
-          </Box>
-        )}
-      </HStack>
+        <Box justifySelf="end">
+          {run.hasEcsTask ? (
+            <Button
+              {...linkProps}
+              ref={toggle}
+              aria-expanded={isOpen}
+              aria-controls={logsId}
+              onClick={() => setIsOpen((open) => !open)}
+            >
+              {isOpen ? 'hide logs' : 'show logs'}
+            </Button>
+          ) : (
+            <Box opacity="0.6">
+              {run.isComplete
+                ? "logs aren't available for this run"
+                : 'no logs yet: the run is starting'}
+            </Box>
+          )}
+        </Box>
+      </Grid>
       <Box id={logsId}>
-        {isOpen && <LogLines jobId={jobId} run={run} focusToggle={() => toggle.current?.focus()} />}
+        {isOpen && (
+          <LogLines jobId={job.id} run={run} focusToggle={() => toggle.current?.focus()} />
+        )}
       </Box>
     </VStack>
   );
@@ -298,7 +363,7 @@ export const JobLogs = ({ job }: { job: GetJobDto }) => {
   return (
     <VStack width="100%" alignItems="stretch" gap="400">
       {runs.map((run, i) => (
-        <RunLogs key={run.id} jobId={job.id} run={run} isLatest={i === 0 && runs.length > 1} />
+        <RunLogs key={run.id} job={job} run={run} isLatest={i === 0 && runs.length > 1} />
       ))}
     </VStack>
   );
