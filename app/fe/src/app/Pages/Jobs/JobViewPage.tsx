@@ -64,6 +64,8 @@ export const JobViewPage = () => {
   const { data: job } = useSuspenseQuery(jobQueries.getOne({ id: assessmentId }));
   const { data: errors } = useQuery(getJobErrors(assessmentId));
   const { data: me } = useMe();
+  // Each route needs its privilege in every tenant, plus the job.metatenant pair across
+  // tenants. Every role with one of a pair holds both, so checking this one is enough.
   const canViewOutputFiles = me?.privileges?.has('job.output-files.read') ?? false;
   const canViewLogs = me?.privileges?.has('job.logs.read') ?? false;
   const canViewCrossTenantJobs = me?.privileges?.has('job.metatenant.read') ?? false;
