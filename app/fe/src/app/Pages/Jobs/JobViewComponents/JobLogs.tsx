@@ -277,7 +277,7 @@ const runSummary = (run: GetRunDto, job: GetJobDto) => {
 // status | kind | started | summary | logs toggle
 const runColumns = 'max-content max-content max-content minmax(16rem, 1fr) fit-content(14rem)';
 
-const RunLogs = ({ job, run, isLatest }: { job: GetJobDto; run: GetRunDto; isLatest: boolean }) => {
+const RunLogs = ({ job, run }: { job: GetJobDto; run: GetRunDto }) => {
   // Logs come from CloudWatch, so only fetch them when someone asks
   const [isOpen, setIsOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -310,10 +310,7 @@ const RunLogs = ({ job, run, isLatest }: { job: GetJobDto; run: GetRunDto; isLat
         <Box id={kindId} textStyle="bodyBold">
           {run.kind} run
         </Box>
-        <Box>
-          <Box id={startedId}>started {run.createdOn.toLocaleString()}</Box>
-          {isLatest && <Box opacity="0.6">latest run</Box>}
-        </Box>
+        <Box id={startedId}>started {run.createdOn.toLocaleString()}</Box>
         <Box whiteSpace="normal">{summary}</Box>
         {/* A run records its ECS task when it launches (see GetRunDto.hasEcsTask). A page that
             loaded the job in the moment before then can need a reload to show the toggle. */}
@@ -362,7 +359,7 @@ export const JobLogs = ({ job }: { job: GetJobDto }) => {
       {runs.map((run, i) => (
         <Fragment key={run.id}>
           {i > 0 && <Divider gridColumn="1 / -1" borderColor="blue.50-40" />}
-          <RunLogs job={job} run={run} isLatest={i === 0 && runs.length > 1} />
+          <RunLogs job={job} run={run} />
         </Fragment>
       ))}
     </Grid>
