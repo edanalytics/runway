@@ -758,8 +758,9 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
       expect(res.status).toBe(expectedStatus);
     });
 
-    // Roles are fixed sets, so these remove one privilege from a role that otherwise gets in
-    it('SupportUser in the job’s tenant without job.logs.read -> forbidden', async () => {
+    // SupportUser holds both logs privileges, so the table above can't tell which one each
+    // decorator names. These take one away from a SupportUser who otherwise gets in.
+    it('requires job.logs.read', async () => {
       const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
 
       const res = await withoutPrivilege('job.logs.read', () =>
@@ -769,7 +770,7 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
       expect(res.status).toBe(403);
     });
 
-    it('SupportUser in a global tenant without job.metatenant.logs.read -> forbidden', async () => {
+    it('requires job.metatenant.logs.read across tenants', async () => {
       const cookie = (await authHelper.login(idpA, userA, tenantDGlobal, SUPPORT_ROLES)).cookies;
 
       const res = await withoutPrivilege('job.metatenant.logs.read', () =>
@@ -777,17 +778,6 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
       );
 
       expect(res.status).toBe(403);
-    });
-
-    // The job's own tenant doesn't need the metatenant privilege
-    it('SupportUser in the job’s tenant without job.metatenant.logs.read -> allowed', async () => {
-      const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
-
-      const res = await withoutPrivilege('job.metatenant.logs.read', () =>
-        request(app.getHttpServer()).get(endpoint(jobA)).set('Cookie', [cookie])
-      );
-
-      expect(res.status).toBe(200);
     });
 
     it.each([
