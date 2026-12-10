@@ -213,7 +213,7 @@ const LogLines = ({
           as="pre"
           tabIndex={0}
           role="region"
-          aria-label={`log lines, run started ${run.createdOn.toLocaleString()}`}
+          aria-label={`log lines, ${run.kind} run started ${run.createdOn.toLocaleString()}`}
           maxHeight="40rem"
           overflow="auto"
           padding="300"
@@ -246,35 +246,44 @@ const LogLines = ({
   );
 };
 
-// The run's own status, not the job's
+// The students a run left unmatched. A fuzzy full run reports them through match results (the
+// students its search left for review), other runs through the Executor's unmatched IDs.
+const unmatchedStudents = (run: GetRunDto, job: GetJobDto) =>
+  job.idMatchingMode === 'fuzzy' && run.kind === 'full' && run.status === 'success'
+    ? job.studentMatchCounts.total
+    : run.unmatchedStudentsInfo?.count ?? 0;
+
+// The run's own outcome, not the job's: the records it failed and the students it left unmatched.
+// Later send runs don't change it.
 const runStatus = (run: GetRunDto, job: GetJobDto) => {
   if (run.status === 'new') return { label: 'queued', glyph: null, color: 'blue.50' };
   if (run.status === 'running') return { label: 'running', glyph: null, color: 'blue.50' };
   if (run.status === 'error') return { label: 'error', glyph: '✕', color: 'pink.100' };
-  return getResourceErrors(run.summary, job.template.reportResources).length
+  return getResourceErrors(run.summary, job.template.reportResources).length ||
+    unmatchedStudents(run, job) > 0
     ? { label: 'complete with errors', glyph: '⚠', color: 'pink.100' }
     : { label: 'complete', glyph: '✓', color: 'green.100' };
 };
 
 const runSummary = (run: GetRunDto, job: GetJobDto) => {
-  const verb = job.sendToOds ? 'sent' : 'processed';
   const parts = run.summary
     ? reportedSummaries(getResourceSummaries(run.summary), job.template.reportResources).map(
         ([resource, { success, failed }]) =>
-          `${success.toLocaleString()} ${resource} ${verb}` +
+          `${success.toLocaleString()} ${resource}` +
           (failed > 0 ? `, ${failed.toLocaleString()} failed` : '')
       )
     : [];
-  const unmatched = run.unmatchedStudentsInfo?.count;
-  if (unmatched && unmatched > 0) {
-    parts.push(`${unmatched.toLocaleString()} unmatched student IDs`);
+  const unmatched = unmatchedStudents(run, job);
+  if (unmatched > 0) {
+    parts.push(`${unmatched.toLocaleString()} unmatched students`);
   }
   return parts.join(' · ');
 };
 
-// JobLogs lays every run out in one grid with these columns, and each run's group and header are
-// subgrids of it, so the columns size to their content and line up from run to run:
+// On wide screens JobLogs lays every run out in one grid with these columns, and each run's group
+// and header are subgrids of it, so the columns size to their content and line up from run to run:
 // status | kind | started | summary | logs toggle
+// Below `xl` the cells stack in one column instead, so nothing runs off a narrow screen.
 const runColumns = 'max-content max-content max-content minmax(16rem, 1fr) fit-content(14rem)';
 
 const RunLogs = ({ job, run }: { job: GetJobDto; run: GetRunDto }) => {
@@ -286,26 +295,27 @@ const RunLogs = ({ job, run }: { job: GetJobDto; run: GetRunDto }) => {
   const logsId = useId();
   const status = runStatus(run, job);
   const summary = runSummary(run, job);
+  const statusId = useId();
 
   return (
     <Grid
       gridColumn="1 / -1"
       templateColumns="subgrid"
       role="group"
-      aria-labelledby={`${kindId} ${startedId}`}
+      aria-labelledby={`${kindId} ${startedId} ${statusId}`}
     >
       <Grid
         gridColumn="1 / -1"
         templateColumns="subgrid"
         alignItems="center"
         textStyle="body"
-        whiteSpace="nowrap"
+        whiteSpace={{ base: 'normal', xl: 'nowrap' }}
       >
         <HStack gap="200" color={status.color}>
           <Box aria-hidden width="1rem" textAlign="center" fontWeight="700">
             {status.glyph ?? <Spinner size="xs" label="" />}
           </Box>
-          <Box>{status.label}</Box>
+          <Box id={statusId}>{status.label}</Box>
         </HStack>
         <Box id={kindId} textStyle="bodyBold">
           {run.kind} run
@@ -314,7 +324,11 @@ const RunLogs = ({ job, run }: { job: GetJobDto; run: GetRunDto }) => {
         <Box whiteSpace="normal">{summary}</Box>
         {/* A run records its ECS task when it launches (see GetRunDto.hasEcsTask). A page that
             loaded the job in the moment before then can need a reload to show the toggle. */}
-        <Box justifySelf="end" textAlign="right" whiteSpace="normal">
+        <Box
+          justifySelf={{ base: 'start', xl: 'end' }}
+          textAlign={{ base: 'left', xl: 'right' }}
+          whiteSpace="normal"
+        >
           {run.hasEcsTask ? (
             <Button
               {...linkProps}
@@ -355,7 +369,12 @@ export const JobLogs = ({ job }: { job: GetJobDto }) => {
   }
 
   return (
-    <Grid width="100%" templateColumns={runColumns} columnGap="300" rowGap="300">
+    <Grid
+      width="100%"
+      templateColumns={{ base: 'minmax(0, 1fr)', xl: runColumns }}
+      columnGap="300"
+      rowGap="300"
+    >
       {runs.map((run, i) => (
         <Fragment key={run.id}>
           {i > 0 && <Divider gridColumn="1 / -1" borderColor="blue.50-40" />}

@@ -151,7 +151,8 @@ export const getRunLogs = (jobId: string, runId: number) =>
         params: pageParam ? { cursor: pageParam } : undefined,
       }),
     initialPageParam: null as string | null,
-    // Always set, so a check at the end of the logs fetches lines written since
+    // Set except when CloudWatch gave no token, so a check at the end of the logs fetches lines
+    // written since
     getNextPageParam: (lastPage) => lastPage.nextCursor,
   });
 /**
