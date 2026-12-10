@@ -21,7 +21,6 @@ describe('ExecutorLogsService', () => {
     events: messages.map((message, i) => ({ timestamp: 1000 + i, message })),
   });
   const requestedTokens = () => logsSend.mock.calls.map(([command]) => command.input.nextToken);
-  const requestedLimits = () => logsSend.mock.calls.map(([command]) => command.input.limit);
 
   beforeEach(() => {
     const appConfig = {
@@ -52,24 +51,12 @@ describe('ExecutorLogsService', () => {
     await expect(service.getLogs(run)).resolves.toEqual({ status: 'ERROR', code: 'NO_TASK' });
   });
 
-  it('returns a full page without checking for the end', async () => {
-    const messages = Array.from({ length: 10000 }, (_, i) => `line ${i}`);
-    logsSend.mockResolvedValueOnce(page('f/2', messages));
+  it('returns a response with events as is, in one request', async () => {
+    logsSend.mockResolvedValueOnce(page('f/2', ['one', 'two']));
 
     const result = await service.getLogs(largeRun, 'f/1');
 
     expect(requestedTokens()).toEqual(['f/1']);
-    expect(result).toMatchObject({ data: { nextCursor: 'f/2', atEnd: false } });
-    expect((result as { data: { events: unknown[] } }).data.events).toHaveLength(10000);
-  });
-
-  it('fills a short page until CloudWatch reports the end, then returns a cursor for later lines', async () => {
-    logsSend.mockResolvedValueOnce(page('f/2', ['one', 'two'])).mockResolvedValueOnce(page('f/2'));
-
-    const result = await service.getLogs(largeRun, 'f/1');
-
-    expect(requestedTokens()).toEqual(['f/1', 'f/2']);
-    expect(requestedLimits()).toEqual([10000, 9998]);
     expect(result).toEqual({
       status: 'SUCCESS',
       data: {
@@ -78,55 +65,74 @@ describe('ExecutorLogsService', () => {
           { timestamp: 1001, message: 'two' },
         ],
         nextCursor: 'f/2',
-        atEnd: true,
       },
     });
   });
 
-  it('reports the end with the same cursor when no lines have been written since', async () => {
+  it('returns the sent cursor when no lines have been written since', async () => {
     logsSend.mockResolvedValueOnce(page('f/1'));
 
     await expect(service.getLogs(largeRun, 'f/1')).resolves.toEqual({
       status: 'SUCCESS',
-      data: { events: [], nextCursor: 'f/1', atEnd: true },
-    });
-  });
-
-  // CloudWatch always returns a token, but the SDK types it as optional
-  it('reports the end at the caller’s cursor when CloudWatch returns no token', async () => {
-    logsSend.mockResolvedValueOnce(page(undefined, ['one']));
-
-    await expect(service.getLogs(largeRun, 'f/1')).resolves.toEqual({
-      status: 'SUCCESS',
-      data: { events: [{ timestamp: 1000, message: 'one' }], nextCursor: 'f/1', atEnd: true },
+      data: { events: [], nextCursor: 'f/1' },
     });
     expect(requestedTokens()).toEqual(['f/1']);
   });
 
-  it('follows empty pages mid-stream', async () => {
+  // CloudWatch always returns a token, but the SDK types it as optional
+  it('returns the caller’s cursor when CloudWatch returns no token', async () => {
+    logsSend.mockResolvedValueOnce(page(undefined, ['one']));
+
+    await expect(service.getLogs(largeRun, 'f/1')).resolves.toEqual({
+      status: 'SUCCESS',
+      data: { events: [{ timestamp: 1000, message: 'one' }], nextCursor: 'f/1' },
+    });
+    expect(requestedTokens()).toEqual(['f/1']);
+  });
+
+  it('treats an empty response with no token as the end', async () => {
+    logsSend.mockResolvedValueOnce(page(undefined));
+
+    await expect(service.getLogs(largeRun, 'f/1')).resolves.toEqual({
+      status: 'SUCCESS',
+      data: { events: [], nextCursor: 'f/1' },
+    });
+    expect(requestedTokens()).toEqual(['f/1']);
+  });
+
+  it('follows empty responses mid-stream until one has events', async () => {
     logsSend
       .mockResolvedValueOnce(page('f/1'))
       .mockResolvedValueOnce(page('f/2'))
-      .mockResolvedValueOnce(page('f/3', ['found']))
-      .mockResolvedValueOnce(page('f/3'));
+      .mockResolvedValueOnce(page('f/3', ['found']));
 
     const result = await service.getLogs(largeRun);
 
-    expect(requestedTokens()).toEqual([undefined, 'f/1', 'f/2', 'f/3']);
+    expect(requestedTokens()).toEqual([undefined, 'f/1', 'f/2']);
     expect(result).toEqual({
       status: 'SUCCESS',
-      data: { events: [{ timestamp: 1000, message: 'found' }], nextCursor: 'f/3', atEnd: true },
+      data: { events: [{ timestamp: 1000, message: 'found' }], nextCursor: 'f/3' },
     });
   });
 
-  it('stops after five requests and returns a cursor to resume from', async () => {
+  it('stops following empty responses at the end of the stream', async () => {
+    logsSend.mockResolvedValueOnce(page('f/1')).mockResolvedValueOnce(page('f/1'));
+
+    await expect(service.getLogs(largeRun)).resolves.toEqual({
+      status: 'SUCCESS',
+      data: { events: [], nextCursor: 'f/1' },
+    });
+    expect(requestedTokens()).toEqual([undefined, 'f/1']);
+  });
+
+  it('returns an empty page at the last token after five empty responses', async () => {
     let n = 0;
-    logsSend.mockImplementation(async () => page(`f/${++n}`, ['more']));
+    logsSend.mockImplementation(async () => page(`f/${++n}`));
 
     const result = await service.getLogs(largeRun);
 
     expect(logsSend).toHaveBeenCalledTimes(5);
-    expect(result).toMatchObject({ data: { nextCursor: 'f/5', atEnd: false } });
+    expect(result).toEqual({ status: 'SUCCESS', data: { events: [], nextCursor: 'f/5' } });
   });
 
   it('returns STREAM_NOT_FOUND when CloudWatch has no such stream', async () => {
@@ -164,7 +170,7 @@ describe('ExecutorLogsService', () => {
 
   it('throws when CloudWatch rejects a token it issued itself, after the caller’s cursor was accepted', async () => {
     logsSend
-      .mockResolvedValueOnce(page('f/1', ['hello']))
+      .mockResolvedValueOnce(page('f/1'))
       .mockRejectedValueOnce(
         new InvalidParameterException({ message: 'bad group', $metadata: {} })
       );
@@ -173,7 +179,7 @@ describe('ExecutorLogsService', () => {
   });
 
   it('bounds every request of a page by one deadline', async () => {
-    logsSend.mockResolvedValueOnce(page('f/1', ['a'])).mockResolvedValueOnce(page('f/1'));
+    logsSend.mockResolvedValueOnce(page('f/1')).mockResolvedValueOnce(page('f/2', ['a']));
 
     await service.getLogs(largeRun);
 

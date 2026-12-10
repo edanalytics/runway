@@ -297,7 +297,7 @@ const SCENARIOS: Record<string, (startMs: number) => Event[]> = {
     return backgroundMatching(uploadAndFinish(s)).events;
   },
 
-  // More events than fit in one page (the service's PAGE_SIZE is 10,000)
+  // More events than fit in one page (CloudWatch returns at most 10,000 per response)
   long: (t) => {
     const s = throughFiles(t);
     [emStart, emSuccess].forEach((step) => step(s));

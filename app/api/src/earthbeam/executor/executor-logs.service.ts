@@ -15,24 +15,18 @@ import {
 } from './executor-task-names';
 import { MockExecutorLogsClient } from './executor-logs.mock-client';
 
-const PAGE_SIZE = 10000;
-// GetLogEvents can return short or empty pages before the end of a stream, so
-// keep requesting until the page is full or CloudWatch reports the end, which
-// costs one extra request at the end. Cap the requests rather than following
-// short pages indefinitely.
+// GetLogEvents can return an empty response before the end of a stream, so an
+// empty response that isn't the end is followed. This caps a run of them.
 const MAX_REQUESTS_PER_PAGE = 5;
-// Bounds the whole page, SDK retries included, so a slow CloudWatch fails the
-// request rather than hanging it. Up to five requests, each capped at
-// CloudWatch's 1 MB, filling a page of at most 10,000 events at a few
-// seconds each, and well under the load balancer's 60s idle timeout. The SDK's
-// retry backoff doesn't observe the signal, so a page can outlast the bound by
-// the backoff delay.
+// Bounds a page's requests, SDK retries included, so a slow CloudWatch fails
+// the request rather than hanging it, well under the load balancer's 60s idle
+// timeout. The SDK's retry backoff doesn't observe the signal, so a page can
+// outlast the bound by the backoff delay.
 const PAGE_DEADLINE_MS = 15000;
 
 export type ExecutorLogPage = {
   events: { timestamp: number | null; message: string }[];
   nextCursor: string | null;
-  atEnd: boolean;
 };
 
 export type GetExecutorLogsResult =
@@ -62,8 +56,8 @@ export class ExecutorLogsService {
 
   // Executor logs for a run's task, oldest first. The caller must already have
   // checked that the run belongs to a job the user may read. Pass the returned
-  // cursor back to get the next page. atEnd marks the current end of the
-  // stream; while the executor is still writing, the cursor picks up lines
+  // cursor back to get the next page: a page is one CloudWatch response, so it
+  // may be short, and at the end of the stream the cursor picks up lines
   // written since.
   async getLogs(
     run: Pick<Run, 'ecsTaskArn' | 'taskSize'>,
@@ -81,10 +75,9 @@ export class ExecutorLogsService {
     const logGroupName = executorLogGroupName(envLabel, run.taskSize);
     const logStreamName = executorLogStreamName(envLabel, run.taskSize, run.ecsTaskArn);
 
-    const events: ExecutorLogPage['events'] = [];
     let token = cursor;
     const abortSignal = AbortSignal.timeout(PAGE_DEADLINE_MS);
-    for (let i = 0; i < MAX_REQUESTS_PER_PAGE && events.length < PAGE_SIZE; i++) {
+    for (let i = 0; i < MAX_REQUESTS_PER_PAGE; i++) {
       let response;
       try {
         response = await this.logsClient.send(
@@ -92,7 +85,6 @@ export class ExecutorLogsService {
             logGroupName,
             logStreamName,
             startFromHead: true,
-            limit: PAGE_SIZE - events.length,
             nextToken: token,
           }),
           { abortSignal }
@@ -115,21 +107,18 @@ export class ExecutorLogsService {
         throw e;
       }
 
-      events.push(
-        ...(response.events ?? []).map((e) => ({
-          timestamp: e.timestamp ?? null,
-          message: e.message ?? '',
-        }))
-      );
-
       // At the end of a stream, CloudWatch returns the token it was given
       const nextToken = response.nextForwardToken;
-      if (!nextToken || nextToken === token) {
-        return { status: 'SUCCESS', data: { events, nextCursor: token ?? null, atEnd: true } };
+      const events = (response.events ?? []).map((e) => ({
+        timestamp: e.timestamp ?? null,
+        message: e.message ?? '',
+      }));
+      if (events.length > 0 || !nextToken || nextToken === token) {
+        return { status: 'SUCCESS', data: { events, nextCursor: nextToken ?? token ?? null } };
       }
       token = nextToken;
     }
 
-    return { status: 'SUCCESS', data: { events, nextCursor: token ?? null, atEnd: false } };
+    return { status: 'SUCCESS', data: { events: [], nextCursor: token ?? null } };
   }
 }
