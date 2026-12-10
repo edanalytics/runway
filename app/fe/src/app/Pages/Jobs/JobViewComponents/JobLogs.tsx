@@ -1,6 +1,7 @@
 import {
   Box,
   Button,
+  Divider,
   Grid,
   HStack,
   Highlight,
@@ -11,7 +12,7 @@ import {
 } from '@chakra-ui/react';
 import { getResourceErrors, getResourceSummaries, GetJobDto, GetRunDto } from '@edanalytics/models';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { getRunLogs } from '../../../api/queries/job.queries';
 import { RunwaySearchInput } from '../../../components/RunwaySearchInput';
 import { reportedSummaries } from './ResourceSummary';
@@ -271,9 +272,10 @@ const runSummary = (run: GetRunDto, job: GetJobDto) => {
   return parts.join(' · ');
 };
 
-// Every run's header uses these columns, so each one lines up from run to run:
+// JobLogs lays every run out in one grid with these columns, and each run's group and header are
+// subgrids of it, so the columns size to their content and line up from run to run:
 // status | kind | started | summary | logs toggle
-const headerColumns = '12rem 6rem 13rem minmax(0, 1fr) auto';
+const runColumns = 'max-content max-content max-content minmax(16rem, 1fr) fit-content(14rem)';
 
 const RunLogs = ({ job, run, isLatest }: { job: GetJobDto; run: GetRunDto; isLatest: boolean }) => {
   // Logs come from CloudWatch, so only fetch them when someone asks
@@ -286,23 +288,18 @@ const RunLogs = ({ job, run, isLatest }: { job: GetJobDto; run: GetRunDto; isLat
   const summary = runSummary(run, job);
 
   return (
-    <VStack
-      width="100%"
-      alignItems="stretch"
-      gap="300"
-      padding="300"
-      border="1px solid"
-      borderColor="blue.500"
-      borderRadius="8px"
+    <Grid
+      gridColumn="1 / -1"
+      templateColumns="subgrid"
       role="group"
       aria-labelledby={`${kindId} ${startedId}`}
     >
       <Grid
-        templateColumns={headerColumns}
-        columnGap="300"
-        rowGap="200"
+        gridColumn="1 / -1"
+        templateColumns="subgrid"
         alignItems="center"
         textStyle="body"
+        whiteSpace="nowrap"
       >
         <HStack gap="200" color={status.color}>
           <Box aria-hidden width="1rem" textAlign="center" fontWeight="700">
@@ -310,17 +307,17 @@ const RunLogs = ({ job, run, isLatest }: { job: GetJobDto; run: GetRunDto; isLat
           </Box>
           <Box>{status.label}</Box>
         </HStack>
+        <Box id={kindId} textStyle="bodyBold">
+          {run.kind} run
+        </Box>
         <Box>
-          <Box id={kindId} textStyle="bodyBold">
-            {run.kind} run
-          </Box>
+          <Box id={startedId}>started {run.createdOn.toLocaleString()}</Box>
           {isLatest && <Box opacity="0.6">latest run</Box>}
         </Box>
-        <Box id={startedId}>started {run.createdOn.toLocaleString()}</Box>
-        <Box>{summary}</Box>
+        <Box whiteSpace="normal">{summary}</Box>
         {/* A run records its ECS task when it launches (see GetRunDto.hasEcsTask). A page that
             loaded the job in the moment before then can need a reload to show the toggle. */}
-        <Box justifySelf="end">
+        <Box justifySelf="end" textAlign="right" whiteSpace="normal">
           {run.hasEcsTask ? (
             <Button
               {...linkProps}
@@ -340,12 +337,12 @@ const RunLogs = ({ job, run, isLatest }: { job: GetJobDto; run: GetRunDto; isLat
           )}
         </Box>
       </Grid>
-      <Box id={logsId}>
+      <Box id={logsId} gridColumn="1 / -1" mt={isOpen ? '300' : undefined}>
         {isOpen && (
           <LogLines jobId={job.id} run={run} focusToggle={() => toggle.current?.focus()} />
         )}
       </Box>
-    </VStack>
+    </Grid>
   );
 };
 
@@ -361,10 +358,13 @@ export const JobLogs = ({ job }: { job: GetJobDto }) => {
   }
 
   return (
-    <VStack width="100%" alignItems="stretch" gap="400">
+    <Grid width="100%" templateColumns={runColumns} columnGap="300" rowGap="300">
       {runs.map((run, i) => (
-        <RunLogs key={run.id} job={job} run={run} isLatest={i === 0 && runs.length > 1} />
+        <Fragment key={run.id}>
+          {i > 0 && <Divider gridColumn="1 / -1" borderColor="blue.50-40" />}
+          <RunLogs job={job} run={run} isLatest={i === 0 && runs.length > 1} />
+        </Fragment>
       ))}
-    </VStack>
+    </Grid>
   );
 };
