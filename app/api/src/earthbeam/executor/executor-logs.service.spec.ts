@@ -185,21 +185,6 @@ describe('ExecutorLogsService', () => {
     await expect(service.getLogs(largeRun)).rejects.toThrow('AccessDeniedException');
   });
 
-  it('has the mock reject a cursor it did not issue, as CloudWatch does', async () => {
-    const mock = new MockExecutorLogsClient();
-    const send = (nextToken: string) =>
-      mock.send(
-        new GetLogEventsCommand({
-          logGroupName: 'g',
-          logStreamName: `mock-empty-${Date.now()}`,
-          nextToken,
-        })
-      );
-
-    await expect(send('not-a-token')).rejects.toBeInstanceOf(InvalidParameterException);
-    await expect(send('f/0')).resolves.toMatchObject({ nextForwardToken: 'f/0' });
-  });
-
   // The mock must never stand in for CloudWatch in a deployed environment
   it.each([
     { mockSetting: 'mock', isDev: true, client: MockExecutorLogsClient },
@@ -217,4 +202,21 @@ describe('ExecutorLogsService', () => {
       expect((selected as any).logsClient).toBeInstanceOf(client);
     }
   );
+});
+
+describe('MockExecutorLogsClient', () => {
+  it('rejects a cursor it did not issue, as CloudWatch does', async () => {
+    const mock = new MockExecutorLogsClient();
+    const send = (nextToken: string) =>
+      mock.send(
+        new GetLogEventsCommand({
+          logGroupName: 'g',
+          logStreamName: `mock-empty-${Date.now()}`,
+          nextToken,
+        })
+      );
+
+    await expect(send('not-a-token')).rejects.toBeInstanceOf(InvalidParameterException);
+    await expect(send('f/0')).resolves.toMatchObject({ nextForwardToken: 'f/0' });
+  });
 });
