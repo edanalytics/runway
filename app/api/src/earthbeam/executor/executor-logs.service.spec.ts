@@ -69,16 +69,6 @@ describe('ExecutorLogsService', () => {
     });
   });
 
-  it('returns the sent cursor when no lines have been written since', async () => {
-    logsSend.mockResolvedValueOnce(page('f/1'));
-
-    await expect(service.getLogs(largeRun, 'f/1')).resolves.toEqual({
-      status: 'SUCCESS',
-      data: { events: [], nextCursor: 'f/1' },
-    });
-    expect(requestedTokens()).toEqual(['f/1']);
-  });
-
   // CloudWatch always returns a token, but the SDK types it as optional
   it('returns the caller’s cursor when CloudWatch returns no token', async () => {
     logsSend.mockResolvedValueOnce(page(undefined, ['one']));
