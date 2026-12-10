@@ -669,7 +669,6 @@ describe('GET /jobs/:id/runs/:runId/logs', () => {
   const logs = {
     events: [{ timestamp: 1000, message: 'hello' }],
     nextCursor: 'f/1',
-    atEnd: false,
   };
 
   let jobA: SeededJob;

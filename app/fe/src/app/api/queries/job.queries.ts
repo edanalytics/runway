@@ -139,7 +139,7 @@ export const useInvalidateJobQueries = (jobId: string | number) => {
 
 // A cursor belongs to one run's log stream. Keyed outside ['jobs', jobId] so a stage
 // change doesn't refetch every loaded page of every open run, and never stale on its
-// own: it fetches when opened, on "load more" or "check for new lines", or on retry.
+// own: it fetches when opened, on "check for more lines", or on retry.
 export const getRunLogs = (jobId: string, runId: number) =>
   infiniteQueryOptions({
     queryKey: ['run-logs', jobId, runId],
@@ -151,7 +151,7 @@ export const getRunLogs = (jobId: string, runId: number) =>
         params: pageParam ? { cursor: pageParam } : undefined,
       }),
     initialPageParam: null as string | null,
-    // Also set at the end of the logs, where it fetches lines written since
+    // Always set, so a check at the end of the logs fetches lines written since
     getNextPageParam: (lastPage) => lastPage.nextCursor,
   });
 /**

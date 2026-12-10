@@ -116,7 +116,6 @@ const LogLines = ({
   // The API answers 400 when it rejects the cursor (for example, an expired one), and
   // retrying it would fail the same way. The loaded lines stay; reloading is the reader's call.
   const cursorRejected = isFetchNextPageError && statusCode === 400;
-  const atEnd = data.pages[data.pages.length - 1].atEnd || !hasNextPage;
   const checkedAt = new Date(dataUpdatedAt).toLocaleTimeString();
 
   return (
@@ -161,15 +160,11 @@ const LogLines = ({
         {/* A failed load or check keeps the lines already loaded; the link below retries it */}
         {error ? (
           <Box role="status" textColor="pink.100">
-            {atEnd ? "couldn't check for new lines" : "couldn't load more lines"}
+            {"couldn't check for more lines"}
           </Box>
         ) : (
           <Box role="status" opacity="0.6">
-            {!atEnd
-              ? 'more lines not loaded yet'
-              : isComplete
-              ? `end of logs as of ${checkedAt}`
-              : `no more lines as of ${checkedAt}: the run is still running`}
+            {`checked at ${checkedAt}`}
           </Box>
         )}
         {cursorRejected && (
@@ -184,7 +179,7 @@ const LogLines = ({
             reload from start
           </Button>
         )}
-        {/* Offered at the end for finished runs too: background matching keeps logging after the run is done */}
+        {/* Offered for finished runs too: background matching keeps logging after the run is done */}
         {hasNextPage && !cursorRejected && (
           <Button
             {...linkProps}
@@ -196,7 +191,7 @@ const LogLines = ({
               }
             }}
           >
-            {atEnd ? 'check for new lines' : 'load more'}
+            check for more lines
           </Button>
         )}
       </HStack>
