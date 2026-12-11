@@ -16,6 +16,7 @@ import {
   ParseIntPipe,
   Post,
   Put,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -24,6 +25,7 @@ import { ApiTags } from '@nestjs/swagger';
 import { PRISMA_APP_USER } from '../database';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { JobsService } from './jobs.service';
+import { ExecutorLogsService } from '../earthbeam/executor/executor-logs.service';
 import { FileService } from '../files/file.service';
 import { noStudentsToMatch, StudentMatchReviewService } from './student-match-review.service';
 import { StudentMatchSubmitService } from './student-match-submit.service';
@@ -39,6 +41,7 @@ import {
   NOTE_CHAR_LIMIT,
   PostJobDto,
   PostJobResponseDto,
+  toGetRunLogsDto,
   PostStudentMatchDecisionDto,
   PostStudentMatchSubmitDto,
   PutJobResolveDto,
@@ -105,6 +108,7 @@ export class JobsController {
   constructor(
     @Inject(PRISMA_APP_USER) private prisma: PrismaClient,
     private jobService: JobsService,
+    private executorLogsService: ExecutorLogsService,
     private fileService: FileService,
     private studentMatchReview: StudentMatchReviewService,
     private studentMatchSubmit: StudentMatchSubmitService
@@ -298,6 +302,44 @@ export class JobsController {
   ) {
     const errors = await this.jobService.getErrors(jobId);
     return errors ? toJobErrorWrapperDto(errors) : null;
+  }
+
+  @Get(':jobId/runs/:runId/logs')
+  @AllowMetatenant('job.metatenant.logs.read')
+  @Authorize('job.logs.read')
+  async getLogs(
+    @Param('jobId', new ParseIntPipe()) jobId: number,
+    @Param('runId', new ParseIntPipe()) runId: number,
+    @Query('cursor') cursor?: unknown
+  ) {
+    // Express turns a repeated query param into an array
+    if (cursor !== undefined && (typeof cursor !== 'string' || cursor === '')) {
+      throw new BadRequestException('cursor must be a single, non-empty string');
+    }
+    // The guards admitted the job, not the run, so scoping by job is the authorization check
+    const run = await this.prisma.run.findFirst({
+      where: { id: runId, jobId },
+      select: { ecsTaskArn: true, taskSize: true },
+    });
+    if (!run) {
+      throw new NotFoundException(`Run ${runId} not found for job ${jobId}`);
+    }
+    const result = await this.executorLogsService.getLogs(run, cursor);
+    if (result.status === 'SUCCESS') {
+      return toGetRunLogsDto(result.data);
+    }
+    switch (result.code) {
+      case 'INVALID_CURSOR':
+        throw new BadRequestException(`Invalid cursor for run ${runId} of job ${jobId}`);
+      case 'NO_TASK':
+        throw new NotFoundException(`No executor task recorded for run ${runId} of job ${jobId}`);
+      case 'STREAM_NOT_FOUND':
+        throw new NotFoundException(`Executor logs not found for run ${runId} of job ${jobId}`);
+      default: {
+        const unhandled: never = result.code;
+        throw new InternalServerErrorException(`Unknown error reading logs: ${unhandled}`);
+      }
+    }
   }
 
   /**

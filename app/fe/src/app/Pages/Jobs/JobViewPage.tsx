@@ -31,6 +31,7 @@ import { ResourceSummary } from './JobViewComponents/ResourceSummary';
 import { UnmatchedStudents } from './JobViewComponents/UnmatchedStudents';
 import { JobConfiguration } from './JobViewComponents/JobConfiguration';
 import { JobOutputFiles } from './JobViewComponents/JobOutputFiles';
+import { JobLogs } from './JobViewComponents/JobLogs';
 import { JobNotes } from './JobNotes/JobNotes';
 import { useMe } from '../../api/queries/me.queries';
 import { hasMatchReview, ReviewSessionProvider } from './MatchReview/reviewSession';
@@ -63,7 +64,10 @@ export const JobViewPage = () => {
   const { data: job } = useSuspenseQuery(jobQueries.getOne({ id: assessmentId }));
   const { data: errors } = useQuery(getJobErrors(assessmentId));
   const { data: me } = useMe();
+  // Each route needs its privilege in every tenant, plus the job.metatenant pair across
+  // tenants. Every role with one of a pair holds both, so checking this one is enough.
   const canViewOutputFiles = me?.privileges?.has('job.output-files.read') ?? false;
+  const canViewLogs = me?.privileges?.has('job.logs.read') ?? false;
   const canViewCrossTenantJobs = me?.privileges?.has('job.metatenant.read') ?? false;
   const invalidateJobQueries = useInvalidateJobQueries(assessmentId);
 
@@ -150,6 +154,11 @@ export const JobViewPage = () => {
       {canViewOutputFiles && (
         <JobViewSection title="Output Files">
           <JobOutputFiles job={job} />
+        </JobViewSection>
+      )}
+      {canViewLogs && (
+        <JobViewSection title="Executor Logs">
+          <JobLogs job={job} />
         </JobViewSection>
       )}
     </VStack>

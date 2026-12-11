@@ -11,7 +11,12 @@ import { IdrsModule } from '../idrs/idrs.module';
 
 @Module({
   imports: [EarthbeamModule, FileModule, IdrsModule],
-  providers: [JobsService, RunsService, StudentMatchReviewService, StudentMatchSubmitService],
+  providers: [
+    JobsService,
+    RunsService,
+    StudentMatchReviewService,
+    StudentMatchSubmitService,
+  ],
   exports: [JobsService, StudentMatchReviewService],
   controllers: [JobsController],
 })

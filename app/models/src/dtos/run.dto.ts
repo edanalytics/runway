@@ -1,4 +1,4 @@
-import { Expose, Type } from 'class-transformer';
+import { Expose, Transform, Type } from 'class-transformer';
 import { DtoGetBase, GetDto } from '../utils/get-base.dto';
 import { Prisma, Run, RunKind, RunStatus } from '@prisma/client';
 import { makeSerializer } from '../utils';
@@ -31,6 +31,21 @@ export class GetRunDto
 
   @Expose()
   kind: RunKind;
+
+  /**
+   * Whether the run recorded the ECS task its executor logs are found by, without exposing the
+   * ARN. Runs from before the task was recorded, local runs and runs that failed to launch
+   * have none. As with GetJobDto.isApiInitiated, the ARN is gone after serialization, so reuse
+   * the computed value.
+   */
+  @Expose()
+  @Transform(({ obj }) => !!obj.ecsTaskArn || !!obj.hasEcsTask)
+  hasEcsTask: boolean;
+
+  /** Whether the run has reached a final status. */
+  get isComplete() {
+    return this.status === 'success' || this.status === 'error';
+  }
 
   //not exposed
   ecsTaskArn: string | null;

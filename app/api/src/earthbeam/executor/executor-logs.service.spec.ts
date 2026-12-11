@@ -1,0 +1,222 @@
+import {
+  CloudWatchLogsClient,
+  GetLogEventsCommand,
+  InvalidParameterException,
+  ResourceNotFoundException,
+} from '@aws-sdk/client-cloudwatch-logs';
+import { AppConfigService } from '../../config/app-config.service';
+import { ExecutorLogsService } from './executor-logs.service';
+import { MockExecutorLogsClient } from './executor-logs.mock-client';
+
+describe('ExecutorLogsService', () => {
+  const ecsTaskArn = 'arn:aws:ecs:us-east-2:123456789012:task/env-cluster/abc123';
+
+  const largeRun = { ecsTaskArn, taskSize: 'large' };
+
+  let logsSend: jest.Mock;
+  let service: ExecutorLogsService;
+
+  const page = (nextForwardToken: string | undefined, messages: string[] = []) => ({
+    nextForwardToken,
+    events: messages.map((message, i) => ({ timestamp: 1000 + i, message })),
+  });
+  const requestedTokens = () => logsSend.mock.calls.map(([command]) => command.input.nextToken);
+
+  beforeEach(() => {
+    const appConfig = {
+      get: jest.fn((key: string) => ({ ENVLABEL: 'env', AWS_REGION: 'us-east-2' }[key])),
+    };
+    service = new ExecutorLogsService(appConfig as unknown as AppConfigService);
+    logsSend = jest.fn();
+    (service as any).logsClient.send = logsSend;
+  });
+
+  it('reads the stream the awslogs driver wrote for the run’s task and size', async () => {
+    logsSend.mockResolvedValue(page('f/1', ['hello']));
+
+    await service.getLogs(largeRun);
+
+    expect(logsSend.mock.calls[0][0].input).toMatchObject({
+      logGroupName: '/ecs/JobExecutorLarge-env',
+      logStreamName: 'ecs/env-JobExecutorLarge/abc123',
+      startFromHead: true,
+    });
+  });
+
+  it.each([
+    { description: 'no task ARN', run: { ecsTaskArn: null, taskSize: 'medium' } },
+    { description: 'no task size', run: { ecsTaskArn, taskSize: null } },
+    { description: 'an unrecognized task size', run: { ecsTaskArn, taskSize: 'huge' } },
+  ])('returns NO_TASK for a run with $description', async ({ run }) => {
+    await expect(service.getLogs(run)).resolves.toEqual({ status: 'ERROR', code: 'NO_TASK' });
+  });
+
+  it('returns a response with events as is, in one request', async () => {
+    logsSend.mockResolvedValueOnce(page('f/2', ['one', 'two']));
+
+    const result = await service.getLogs(largeRun, 'f/1');
+
+    expect(requestedTokens()).toEqual(['f/1']);
+    expect(result).toEqual({
+      status: 'SUCCESS',
+      data: {
+        events: [
+          { timestamp: 1000, message: 'one' },
+          { timestamp: 1001, message: 'two' },
+        ],
+        nextCursor: 'f/2',
+      },
+    });
+  });
+
+  // CloudWatch always returns a token, but the SDK types it as optional
+  it('returns the caller’s cursor when CloudWatch returns no token', async () => {
+    logsSend.mockResolvedValueOnce(page(undefined, ['one']));
+
+    await expect(service.getLogs(largeRun, 'f/1')).resolves.toEqual({
+      status: 'SUCCESS',
+      data: { events: [{ timestamp: 1000, message: 'one' }], nextCursor: 'f/1' },
+    });
+    expect(requestedTokens()).toEqual(['f/1']);
+  });
+
+  it('treats an empty response with no token as the end', async () => {
+    logsSend.mockResolvedValueOnce(page(undefined));
+
+    await expect(service.getLogs(largeRun, 'f/1')).resolves.toEqual({
+      status: 'SUCCESS',
+      data: { events: [], nextCursor: 'f/1' },
+    });
+    expect(requestedTokens()).toEqual(['f/1']);
+  });
+
+  it('follows empty responses mid-stream until one has events', async () => {
+    logsSend
+      .mockResolvedValueOnce(page('f/1'))
+      .mockResolvedValueOnce(page('f/2'))
+      .mockResolvedValueOnce(page('f/3', ['found']));
+
+    const result = await service.getLogs(largeRun);
+
+    expect(requestedTokens()).toEqual([undefined, 'f/1', 'f/2']);
+    expect(result).toEqual({
+      status: 'SUCCESS',
+      data: { events: [{ timestamp: 1000, message: 'found' }], nextCursor: 'f/3' },
+    });
+  });
+
+  it('stops following empty responses at the end of the stream', async () => {
+    logsSend.mockResolvedValueOnce(page('f/1')).mockResolvedValueOnce(page('f/1'));
+
+    await expect(service.getLogs(largeRun)).resolves.toEqual({
+      status: 'SUCCESS',
+      data: { events: [], nextCursor: 'f/1' },
+    });
+    expect(requestedTokens()).toEqual([undefined, 'f/1']);
+  });
+
+  it('returns an empty page at the last token after five empty responses', async () => {
+    let n = 0;
+    logsSend.mockImplementation(async () => page(`f/${++n}`));
+
+    const result = await service.getLogs(largeRun);
+
+    expect(logsSend).toHaveBeenCalledTimes(5);
+    expect(result).toEqual({ status: 'SUCCESS', data: { events: [], nextCursor: 'f/5' } });
+  });
+
+  it('returns STREAM_NOT_FOUND when CloudWatch has no such stream', async () => {
+    logsSend.mockRejectedValue(
+      new ResourceNotFoundException({
+        message: 'The specified log stream does not exist.',
+        $metadata: {},
+      })
+    );
+
+    await expect(service.getLogs(largeRun)).resolves.toEqual({
+      status: 'ERROR',
+      code: 'STREAM_NOT_FOUND',
+    });
+  });
+
+  it('returns INVALID_CURSOR when CloudWatch rejects the cursor it was given', async () => {
+    logsSend.mockRejectedValue(
+      new InvalidParameterException({ message: 'bad token', $metadata: {} })
+    );
+
+    await expect(service.getLogs(largeRun, 'not-a-token')).resolves.toEqual({
+      status: 'ERROR',
+      code: 'INVALID_CURSOR',
+    });
+  });
+
+  it('throws when CloudWatch rejects a request that had no cursor', async () => {
+    logsSend.mockRejectedValue(
+      new InvalidParameterException({ message: 'bad group', $metadata: {} })
+    );
+
+    await expect(service.getLogs(largeRun)).rejects.toThrow('bad group');
+  });
+
+  it('throws when CloudWatch rejects a token it issued itself, after the caller’s cursor was accepted', async () => {
+    logsSend
+      .mockResolvedValueOnce(page('f/1'))
+      .mockRejectedValueOnce(
+        new InvalidParameterException({ message: 'bad group', $metadata: {} })
+      );
+
+    await expect(service.getLogs(largeRun, 'f/0')).rejects.toThrow('bad group');
+  });
+
+  it('bounds every request of a page by one deadline', async () => {
+    logsSend.mockResolvedValueOnce(page('f/1')).mockResolvedValueOnce(page('f/2', ['a']));
+
+    await service.getLogs(largeRun);
+
+    const signals = logsSend.mock.calls.map(([, options]) => options.abortSignal);
+    expect(signals).toHaveLength(2);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(signals[1]).toBe(signals[0]);
+  });
+
+  it('throws other CloudWatch errors', async () => {
+    logsSend.mockRejectedValue(new Error('AccessDeniedException'));
+
+    await expect(service.getLogs(largeRun)).rejects.toThrow('AccessDeniedException');
+  });
+});
+
+describe('local mock', () => {
+  // The mock must never stand in for CloudWatch in a deployed environment
+  it.each([
+    { mockSetting: 'mock', isDev: true, client: MockExecutorLogsClient },
+    { mockSetting: 'mock', isDev: false, client: CloudWatchLogsClient },
+    { mockSetting: undefined, isDev: true, client: CloudWatchLogsClient },
+  ])(
+    'reads from $client.name when LOCAL_EXECUTOR_LOGS=$mockSetting and dev is $isDev',
+    ({ mockSetting, isDev, client }) => {
+      const appConfig = {
+        get: jest.fn((key: string) => ({ LOCAL_EXECUTOR_LOGS: mockSetting }[key])),
+        isDevEnvironment: () => isDev,
+      };
+      const selected = new ExecutorLogsService(appConfig as unknown as AppConfigService);
+
+      expect((selected as any).logsClient).toBeInstanceOf(client);
+    }
+  );
+
+  it('the mock rejects a cursor it did not issue, as CloudWatch does', async () => {
+    const mock = new MockExecutorLogsClient();
+    const send = (nextToken: string) =>
+      mock.send(
+        new GetLogEventsCommand({
+          logGroupName: 'g',
+          logStreamName: `mock-empty-${Date.now()}`,
+          nextToken,
+        })
+      );
+
+    await expect(send('not-a-token')).rejects.toBeInstanceOf(InvalidParameterException);
+    await expect(send('f/0')).resolves.toMatchObject({ nextForwardToken: 'f/0' });
+  });
+});

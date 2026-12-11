@@ -250,7 +250,7 @@ export class GetJobDto
   }
 
   get isComplete() {
-    return this.fullRun?.status === 'success' || this.fullRun?.status === 'error';
+    return this.fullRun?.isComplete ?? false;
   }
 
   // Intentionally not exposing

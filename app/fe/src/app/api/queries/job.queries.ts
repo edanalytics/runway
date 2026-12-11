@@ -15,10 +15,11 @@ import {
   PostStudentMatchSubmitDto,
   PostStudentMatchSubmitResponseDto,
   StudentSearchDetailsDto,
+  GetRunLogsDto,
 } from '@edanalytics/models';
 import { EntityQueryBuilder } from './builder';
 import { apiClient, methods } from '../methods';
-import { useQueryClient } from '@tanstack/react-query';
+import { infiniteQueryOptions, useQueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 
 export const jobQueries = new EntityQueryBuilder({ classNamePlural: 'Jobs' })
@@ -136,6 +137,24 @@ export const useInvalidateJobQueries = (jobId: string | number) => {
   };
 };
 
+// A cursor belongs to one run's log stream. Keyed outside ['jobs', jobId] so a stage
+// change doesn't refetch every loaded page of every open run, and never stale on its
+// own: it fetches when opened, on "check for more lines", or on retry.
+export const getRunLogs = (jobId: string, runId: number) =>
+  infiniteQueryOptions({
+    queryKey: ['run-logs', jobId, runId],
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    queryFn: ({ pageParam }) =>
+      methods.getOne(`/jobs/${jobId}/runs/${runId}/logs`, GetRunLogsDto, {
+        params: pageParam ? { cursor: pageParam } : undefined,
+      }),
+    initialPageParam: null as string | null,
+    // Set except when CloudWatch gave no token, so a check at the end of the logs fetches lines
+    // written since
+    getNextPageParam: (lastPage) => lastPage.nextCursor,
+  });
 /**
  * Refreshes where a job's status, counts and combined summary show: its page
  * and the jobs table. Unlike `useInvalidateJobQueries`, not the job's other

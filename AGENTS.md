@@ -158,6 +158,7 @@ sequenceDiagram
 | **SSM Parameter Store** | App | ECS cluster/subnet/task definition config |
 | **Secrets Manager** | App | Database credentials, app config |
 | **EventBridge** | App | Run-completion notifications (Slack, etc.) |
+| **CloudWatch Logs** | App | Support users read the executor logs of each of a job's runs (`GET /jobs/:jobId/runs/:runId/logs`, paged by cursor; shown on the job view page behind `job.logs.read`, and across tenants `job.metatenant.logs.read`), located from the ECS task ARN and size stored on the run. In a deployed env, reads need the `ExecutorLogsRead` IAM policy on the Beanstalk role (`cloudformation/templates/beanstalk.yml`, owned by cloud engineering) and `ENVLABEL` set on the app; without the policy every read is a 500 |
 | **ECR** | CI/CD | Executor Docker image registry |
 
 ### Key Files — AWS Touchpoints
@@ -165,6 +166,7 @@ sequenceDiagram
 - `app/api/src/files/file.service.ts` — S3 presigned URL generation
 - `app/api/src/earthbeam/executor/executor.aws.service.ts` — ECS task launch, STS assume role
 - `app/api/src/event-emitter/event-emitter.service.ts` — EventBridge notifications
+- `app/api/src/earthbeam/executor/executor-logs.service.ts` — CloudWatch executor log reads
 - `app/api/src/config/app-config.service.ts` — Secrets Manager + SSM reads
 
 ### Key Files — App ↔ Executor Communication
@@ -379,6 +381,7 @@ __rosters/{partnerId}/{tenantCode}/{schoolYearEndYear}/*
 - **API**: Controllers and services may use Prisma directly, including for transactions and raw SQL; there is no separate repository layer. Keep straightforward endpoint-specific reads, writes and orchestration in the controller. Extract a service when it owns substantial or reusable behavior, such as an external integration; avoid services that only wrap Prisma calls or mirror a controller.
 - **Transactions on the session client** (`PRISMA_APP_USER`): `$transaction(fn)` is one real transaction, attributed to the logged-in user for the audit triggers (`created_by_id`). Use it for locked writes and for writes that must commit together. The array form, `$transaction([...])`, is refused: each operation sets the user in its own transaction, so it couldn't be atomic
 - **Error handling**: When logic belongs in a service, return result objects (`{ status: 'SUCCESS', data }` / `{ status: 'ERROR', code }`) for expected failure modes; unexpected errors throw. Controllers map error results to HTTP exceptions. Services should not import or throw HTTP exceptions. Endpoint-specific logic can stay in the controller and use HTTP exceptions directly; this convention does not require adding a service.
+- **DTOs**: DTO classes in `app/models` belong at the controller: they validate what comes in, whitelist what goes out (`@Expose`) and are the contract the FE imports. Services work in domain types: Prisma models, or a type the service declares when it adapts an outside system, as `ExecutorLogsService` does. A service may take a validated inbound DTO, but shouldn't return or build an outbound one; the controller serializes it (`toGet…Dto`), and the serializer's input type checks the shapes match. Services that return DTOs predate this; change them when you touch them.
 - **FE**: Chakra UI v2 with custom design tokens; prefer inline readable code over extracted helpers for short logic
 - **FE colors**: use the theme's color tokens (`app/fe/src/app/theme/index.ts`), not new hex values, and keep text at WCAG AA contrast (4.5:1) against its background. That rules out light accents like `blue.200` as text on white, and dark panels in the light UI
 - **Icons**: `app/fe/src/assets/icons/`

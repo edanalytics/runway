@@ -39,6 +39,8 @@ export const rolePrivileges: Record<AppRoles, Set<PrivilegeKey>> = Object.freeze
       'job.metatenant.match-results.search',
       'job.metatenant.match-results.submit',
       'job.output-files.read',
+      'job.metatenant.logs.read',
+      'job.logs.read',
       'job.match-results.read',
       'job.match-results.background.read',
       'job.match-results.update',

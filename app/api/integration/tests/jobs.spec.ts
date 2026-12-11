@@ -7,6 +7,7 @@ import {
   tenantEGlobal,
   tenantB,
   tenantX,
+  tenantC,
 } from '../fixtures/context-fixtures/tenant-fixtures';
 import { userA, userB, userX } from '../fixtures/user-fixtures';
 import { sessionData } from '../helpers/session/session-factory';
@@ -27,6 +28,7 @@ import {
 } from 'models/src/dtos/job.dto';
 import { withoutPrivilege } from '../helpers/without-privilege';
 import { FileService } from 'api/src/files/file.service';
+import { ExecutorLogsService } from 'api/src/earthbeam/executor/executor-logs.service';
 import { ExecutorAwsService } from 'api/src/earthbeam/executor/executor.aws.service';
 import { noStudentsToMatch } from 'api/src/jobs/student-match-review.service';
 import { seedJob } from '../factories/job-factory';
@@ -312,6 +314,23 @@ describe('GET /jobs/:id', () => {
       const hasAutoMatches = (id: number) => listed.find((job) => job.id === id)?.hasAutoMatches;
       expect(hasAutoMatches(withFile.id)).toBe(true);
       expect(hasAutoMatches(withOtherFile.id)).toBe(false);
+    });
+
+    it('should say whether a run recorded its executor task, without sending the task ARN', async () => {
+      const before = await request(app.getHttpServer()).get(endpointA).set('Cookie', [cookieA]);
+      expect(before.body.runs[0].hasEcsTask).toBe(false);
+
+      const ecsTaskArn = 'arn:aws:ecs:us-east-2:123456789012:task/test-cluster/abc123';
+      await prisma.run.updateMany({
+        where: { jobId: jobA.id },
+        data: { ecsTaskArn, taskSize: 'medium' },
+      });
+
+      const after = await request(app.getHttpServer()).get(endpointA).set('Cookie', [cookieA]);
+      expect(after.body.runs[0].hasEcsTask).toBe(true);
+      expect(JSON.stringify(after.body)).not.toContain(ecsTaskArn);
+      // The browser re-runs the DTO's transform on the response, which no longer has the ARN
+      expect(plainToInstance(GetJobDto, after.body).fullRun?.hasEcsTask).toBe(true);
     });
 
     it('shows failed resources the bundle reports on as complete with errors', async () => {
@@ -640,6 +659,217 @@ describe('GET /jobs/:id/output-files', () => {
         expect(listFilesAtPath).toHaveBeenCalledWith(`${jobB.fileBasePath}/output/`);
       });
     });
+  });
+});
+
+describe('GET /jobs/:id/runs/:runId/logs', () => {
+  const SUPPORT_ROLES = ['runway.test.user', 'runway.test.supportuser'];
+  const USER_ROLE = 'runway.test.user';
+  const endpoint = (job: SeededJob, runId = job.runs[0].id) => `/jobs/${job.id}/runs/${runId}/logs`;
+  const logs = {
+    events: [{ timestamp: 1000, message: 'hello' }],
+    nextCursor: 'f/1',
+  };
+
+  let jobA: SeededJob;
+  let jobB: SeededJob;
+  let jobEGlobal: SeededJob;
+  let jobC: SeededJob;
+
+  beforeEach(async () => {
+    [jobA, jobB, jobEGlobal, jobC] = await Promise.all([
+      seedJob({ odsConfig: odsConfigA2425, bundle: bundleA, tenant: tenantA }),
+      seedJob({ odsConfig: odsConfigB2526, bundle: bundleA, tenant: tenantB }),
+      seedJob({ odsConfig: odsConfigA2425, bundle: bundleA, tenant: tenantEGlobal }),
+      // tenantC has no ODS config fixture
+      seedJob({ sendToOds: false, schoolYearId: '2425', bundle: bundleA, tenant: tenantC }),
+    ]);
+  });
+
+  it('should reject unauthenticated requests', async () => {
+    const res = await request(app.getHttpServer()).get(endpoint(jobA));
+    expect(res.status).toBe(401);
+  });
+
+  // The test env has no CloudWatch, so these stub the service and check only who reaches it
+  describe('authorization', () => {
+    let getLogsMock: jest.SpyInstance;
+    beforeEach(() => {
+      getLogsMock = jest
+        .spyOn(ExecutorLogsService.prototype, 'getLogs')
+        .mockResolvedValue({ status: 'SUCCESS', data: logs });
+    });
+
+    afterEach(() => {
+      getLogsMock.mockRestore();
+    });
+
+    it.each([
+      {
+        description: 'SupportUser in the job’s tenant -> allowed',
+        sessionTenant: tenantA,
+        resourceJob: () => jobA,
+        roles: SUPPORT_ROLES,
+        expectedStatus: 200,
+      },
+      {
+        description: 'non-SupportUser in the job’s tenant -> forbidden',
+        sessionTenant: tenantA,
+        resourceJob: () => jobA,
+        roles: USER_ROLE,
+        expectedStatus: 403,
+      },
+      {
+        description: 'SupportUser in a different non-global tenant -> forbidden',
+        sessionTenant: tenantA,
+        resourceJob: () => jobB,
+        roles: SUPPORT_ROLES,
+        expectedStatus: 403,
+      },
+      {
+        description: 'SupportUser in a global tenant of the same partner -> allowed',
+        sessionTenant: tenantDGlobal,
+        resourceJob: () => jobB,
+        roles: SUPPORT_ROLES,
+        expectedStatus: 200,
+      },
+      {
+        description:
+          'SupportUser in a global tenant, job owned by another global tenant -> forbidden',
+        sessionTenant: tenantDGlobal,
+        resourceJob: () => jobEGlobal,
+        roles: SUPPORT_ROLES,
+        expectedStatus: 403,
+      },
+      {
+        description: 'SupportUser in a global tenant, job in another partner’s tenant -> forbidden',
+        sessionTenant: tenantDGlobal,
+        resourceJob: () => jobC,
+        roles: SUPPORT_ROLES,
+        expectedStatus: 403,
+      },
+    ])('$description', async ({ sessionTenant, resourceJob, roles, expectedStatus }) => {
+      const cookie = (await authHelper.login(idpA, userA, sessionTenant, roles)).cookies;
+
+      const res = await request(app.getHttpServer())
+        .get(endpoint(resourceJob()))
+        .set('Cookie', [cookie]);
+
+      expect(res.status).toBe(expectedStatus);
+    });
+
+    // SupportUser holds both logs privileges, so the table above can't tell which one each
+    // decorator names. These take one away from a SupportUser who otherwise gets in.
+    it('requires job.logs.read', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+
+      const res = await withoutPrivilege('job.logs.read', () =>
+        request(app.getHttpServer()).get(endpoint(jobA)).set('Cookie', [cookie])
+      );
+
+      expect(res.status).toBe(403);
+    });
+
+    it('requires job.metatenant.logs.read across tenants', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantDGlobal, SUPPORT_ROLES)).cookies;
+
+      const res = await withoutPrivilege('job.metatenant.logs.read', () =>
+        request(app.getHttpServer()).get(endpoint(jobB)).set('Cookie', [cookie])
+      );
+
+      expect(res.status).toBe(403);
+    });
+
+    it.each([
+      { code: 'STREAM_NOT_FOUND', status: 404 },
+      { code: 'INVALID_CURSOR', status: 400 },
+    ] as const)('maps $code to $status', async ({ code, status }) => {
+      getLogsMock.mockResolvedValue({ status: 'ERROR', code });
+      const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+
+      const res = await request(app.getHttpServer()).get(endpoint(jobA)).set('Cookie', [cookie]);
+
+      expect(res.status).toBe(status);
+    });
+
+    it('returns the page the service reads for the run and cursor asked for', async () => {
+      const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+
+      const res = await request(app.getHttpServer())
+        .get(`${endpoint(jobA)}?cursor=f%2F1`)
+        .set('Cookie', [cookie]);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(logs);
+      expect(getLogsMock).toHaveBeenCalledWith(
+        { ecsTaskArn: jobA.runs[0].ecsTaskArn, taskSize: jobA.runs[0].taskSize },
+        'f/1'
+      );
+    });
+
+    it.each([
+      { description: 'an empty cursor', query: 'cursor=' },
+      { description: 'a repeated cursor', query: 'cursor=f%2F1&cursor=f%2F2' },
+    ])('rejects $description', async ({ query }) => {
+      const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+
+      const res = await request(app.getHttpServer())
+        .get(`${endpoint(jobA)}?${query}`)
+        .set('Cookie', [cookie]);
+
+      expect(res.status).toBe(400);
+    });
+  });
+
+  it('should return 404 when the run has no recorded executor task', async () => {
+    const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+
+    const res = await request(app.getHttpServer()).get(endpoint(jobA)).set('Cookie', [cookie]);
+
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(
+      `No executor task recorded for run ${jobA.runs[0].id} of job ${jobA.id}`
+    );
+  });
+
+  it('reads the run asked for, not the job’s latest', async () => {
+    // The later run, with the higher id, is the job's latest
+    await prisma.run.create({
+      data: {
+        jobId: jobA.id,
+        kind: 'full',
+        status: 'success',
+        ecsTaskArn: 'arn:aws:ecs:us-east-2:123456789012:task/test-cluster/later-run',
+        taskSize: 'medium',
+      },
+    });
+    const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+
+    const res = await request(app.getHttpServer()).get(endpoint(jobA)).set('Cookie', [cookie]);
+
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(
+      `No executor task recorded for run ${jobA.runs[0].id} of job ${jobA.id}`
+    );
+  });
+
+  it('does not serve another job’s run through a job the user can read', async () => {
+    // jobB's run has a task, so reading it would get as far as CloudWatch
+    await prisma.run.updateMany({
+      where: { jobId: jobB.id },
+      data: {
+        ecsTaskArn: 'arn:aws:ecs:us-east-2:123456789012:task/test-cluster/other-job',
+        taskSize: 'medium',
+      },
+    });
+    const cookie = (await authHelper.login(idpA, userA, tenantA, SUPPORT_ROLES)).cookies;
+
+    const res = await request(app.getHttpServer())
+      .get(endpoint(jobA, jobB.runs[0].id))
+      .set('Cookie', [cookie]);
+
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe(`Run ${jobB.runs[0].id} not found for job ${jobA.id}`);
   });
 });
 
